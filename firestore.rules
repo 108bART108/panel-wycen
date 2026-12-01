@@ -42,10 +42,29 @@ service cloud.firestore {
           && request.resource.data.pozycje.size() <= 20;
         allow delete: if admin();
       }
+
+      // Wysyłka — numer listu przewozowego podaje drukarnia, której przekazano zlecenie (pole „wykonawca”).
+      match /wysylka/{em} {
+        allow read: if admin() || (drukarnia() && em == mojEmail());
+        allow create, update: if drukarnia()
+          && em == mojEmail()
+          && zapytanie(id).wykonawca == mojEmail()
+          && request.resource.data.keys().hasOnly(['kurier', 'numer', 'zmieniono'])
+          && request.resource.data.kurier is string && request.resource.data.kurier.size() <= 60
+          && request.resource.data.numer is string && request.resource.data.numer.size() <= 300;
+        allow delete: if admin();
+      }
     }
 
     // Dane klientów i wygenerowane oferty — tylko administrator.
     match /prywatne/{id} { allow read, write: if admin(); }
+
+    // Tabela zleceń (od 12.2026 w tej samej bazie). Dostęp ma wyłącznie admin
+    // do własnego dokumentu - drukarnie, choć też są zalogowane, nie zobaczą
+    // ani klientów, ani marż.
+    match /users/{uid}/{document=**} {
+      allow read, write: if admin() && request.auth.uid == uid;
+    }
     match /liczniki/{id} { allow read, write: if admin(); }
   }
 }

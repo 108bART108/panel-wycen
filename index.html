@@ -119,6 +119,7 @@ const data = (t) => t ? (t.toDate ? t.toDate() : new Date(t)) : null;
 const fmtData = (t) => { const d = data(t); return d ? d.toLocaleString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—"; };
 const fmtDzien = (d) => d.toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric" });
 const emailKey = (e) => String(e || "").trim().toLowerCase();
+const KURIERZY = ["InPost", "DHL", "DPD", "GLS", "Poczta Polska / Pocztex", "UPS", "FedEx", "Transport własny drukarni", "Inny"];
 function info(t, ms = 3500) { const m = document.getElementById("msg"); m.textContent = t; m.classList.remove("hidden"); clearTimeout(info.t); info.t = setTimeout(() => m.classList.add("hidden"), ms); }
 function zatrzymajNasluchy() { odsubskrybuj.forEach((f) => { try { f(); } catch (e) {} }); odsubskrybuj = []; }
 function pozostalo(koniec) {
@@ -357,8 +358,17 @@ function najnizszeZ(z, oferty) {
 
 function widokZapytanieAdmin(id) {
   $app.innerHTML = `<p class="muted">Ładowanie…</p>`;
-  let z = null, oferty = [], pryw = {}, drukarnie = {};
+  let z = null, oferty = [], pryw = {}, drukarnie = {}, tabela = [], wysylki = {};
   getDoc(doc(db, "prywatne", id)).then((p) => { pryw = p.exists() ? p.data() : {}; rysuj(); });
+  // Tabela zleceń leży od 12.2026 w tej samej bazie (users/{uid}/app/state),
+  // więc listę zleceń czytamy na żywo - bez czekania na bota.
+  const stanRef = doc(db, "users", auth.currentUser.uid, "app", "state");
+  odsubskrybuj.push(onSnapshot(stanRef, (p) => {
+    tabela = ((p.exists() ? p.data().orders : []) || []).filter((o) => !o.zamkniete)
+      .map((o) => ({ id: o.id, tytul: o.tytul || "", klient: o.klient || "" }));
+    rysuj();
+  }, () => {}));
+  odsubskrybuj.push(onSnapshot(collection(db, "zapytania", id, "wysylka"), (s) => { wysylki = {}; s.docs.forEach((d) => wysylki[d.id] = d.data()); rysuj(); }, () => {}));
   getDocs(collection(db, "drukarnie")).then((s) => { s.docs.forEach((d) => drukarnie[d.id] = d.data()); rysuj(); });
   odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id), (s) => { z = s.exists() ? { id, ...s.data() } : null; rysuj(); }));
   odsubskrybuj.push(onSnapshot(collection(db, "zapytania", id, "oferty"), (s) => { oferty = s.docs.map((d) => ({ id: d.id, ...d.data() })); rysuj(); }));
@@ -383,6 +393,24 @@ function widokZapytanieAdmin(id) {
       </div></div>
       ${z.status === "otwarte" && koniecMinal ? `<p class="warn">Czas minął — bot zamknie licytację i wyśle Ci podsumowanie przy najbliższym uruchomieniu (do 30 min).</p>` : ""}
       ${tabelaOfert(z, oferty)}
+      ${(() => {
+        const w = z.wykonawca ? wysylki[z.wykonawca] : null;
+        const opcjeDr = (z.zaproszeni || []).map((e) => `<option value="${esc(e)}" ${z.wykonawca === e ? "selected" : ""}>${esc(drukarnie[e]?.nazwa || e)}${zlozyli.has(e) ? "" : " (bez oferty)"}</option>`).join("");
+        const wTabeli = tabela.some((t) => t.id === pryw.zlecenieTabela);
+        const opcjeZl = tabela.map((t) => `<option value="${esc(t.id)}" ${pryw.zlecenieTabela === t.id ? "selected" : ""}>${esc(t.tytul)}${t.klient ? " — " + esc(t.klient) : ""}</option>`).join("")
+          + (pryw.zlecenieTabela && !wTabeli ? `<option value="${esc(pryw.zlecenieTabela)}" selected>(zlecenie zamknięte lub usunięte)</option>` : "");
+        return `<h2>Realizacja i wysyłka</h2><div class="box">
+          <form id="fReal" class="grid">
+            <label>Drukarnia, która realizuje zlecenie<select name="wykonawca"><option value="">— jeszcze nie przekazano —</option>${opcjeDr}</select></label>
+            <label>Nakład<select name="naklad">${(z.naklady || []).map((n) => `<option value="${n}" ${+pryw.nakladZlecony === +n ? "selected" : ""}>${n} egz.</option>`).join("")}</select></label>
+            <label>Zlecenie w tabeli zleceń<select name="zlecenie">${pryw.zlecenieTabela ? "" : '<option value="__nowe">➕ utwórz nowe zlecenie w tabeli</option>'}<option value="">— nie łącz z tabelą —</option>${opcjeZl}</select>
+              <span class="small muted">Nowe zlecenie dostanie dane klienta, specyfikację, drukarnię i jej cenę z oferty.</span></label>
+            <div style="align-self:end"><button class="primary" type="submit">Zapisz przekazanie</button></div>
+          </form>
+          <p class="small" style="margin-bottom:0">${!z.wykonawca ? '<span class="muted">Po wybraniu drukarni zobaczy ona w swoim panelu pola na kuriera i numer listu przewozowego.</span>'
+            : w ? `Numer listu od drukarni: <strong>${esc(w.kurier)} ${esc(w.numer)}</strong> <span class="muted">(${fmtData(w.zmieniono)})</span> · ${pryw.wysylkaPrzepisana ? '<span class="ok">przepisany do tabeli — śledzenie działa</span>' : (pryw.zlecenieTabela ? '<span class="warn">bot przepisze go do tabeli przy najbliższym przebiegu (do 30 min)</span>' : '<span class="warn">wybierz zlecenie w tabeli, żeby bot go przepisał</span>')}`
+            : '<span class="warn">Drukarnia nie podała jeszcze numeru listu przewozowego.</span>'}</p>
+        </div>`; })()}
       <h2>Zaproszone drukarnie</h2>
       <table><tr><th>Drukarnia</th><th>E-mail z zaproszeniem</th><th>Oferta</th></tr>
       ${(z.zaproszeni || []).map((e) => `<tr><td>${esc(drukarnie[e]?.nazwa || e)}<br><span class="small muted">${esc(e)}</span></td>
@@ -403,6 +431,44 @@ function widokZapytanieAdmin(id) {
         const l = document.createElement("a"); l.href = url; l.download = p.nazwa; l.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
       } catch (e) { info("Nie udało się pobrać pliku: " + e.code); }
     });
+    async function utworzZlecenie(wyk, naklad) {
+      const oferta = oferty.find((o) => o.id === wyk);
+      const poz = oferta && (oferta.pozycje || []).find((p) => +p.naklad === +naklad);
+      const nowe = {
+        id: "o_" + Date.now(), tytul: pryw.dotyczy || z.tytul || "", klient: pryw.klient || "", emailKlienta: pryw.email || "",
+        parametry: (naklad ? `Nakład: ${naklad} egz.\n` : "") + (z.specyfikacja || ""), isbnIssn: "",
+        dataPrzekazania: new Date().toISOString().slice(0, 10), statusPlikow: "oczekujące",
+        drukarnia: drukarnie[wyk]?.nazwa || wyk, emailDrukarni: wyk, dataWysylki: "", adresDostawy: "", kurier: "", listPrzewozowy: "",
+        cenaDrukarnia: poz ? String(razem(poz)) : "", cenaKlient: "", cenaNettoZam: "", vatProcent: "23", faktura: "", terminPlatnosci: "",
+        terminPlatnosciDniKlient: "", terminPlatnosciDniDrukarnia: "", wystawFakture: false, zaplacona: false, mailKlientWysylka: true,
+        etapReczny: "", zamkniete: false, przedplata: false, numerProformy: "", dataPrzedplaty: "", fakturaZaliczkowa: "",
+        uwagi: `Z panelu wycen: zapytanie ${id}`, zapytanieId: id, createdAt: Date.now(),
+      };
+      const stanRef = doc(db, "users", auth.currentUser.uid, "app", "state");
+      await runTransaction(db, async (tr) => {
+        const s = await tr.get(stanRef);
+        const lista = (s.exists() ? s.data().orders : []) || [];
+        tr.set(stanRef, { orders: [...lista, nowe] }, { merge: true });
+      });
+      return nowe.id;
+    }
+    const fReal = document.getElementById("fReal");
+    if (fReal) fReal.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const wyk = fReal.wykonawca.value || null, naklad = +fReal.naklad?.value || null;
+        let zid = fReal.zlecenie.value || null;
+        if (zid === "__nowe") {
+          if (!wyk) return info("Wybierz najpierw drukarnię — nowe zlecenie dostanie jej dane i cenę.");
+          zid = await utworzZlecenie(wyk, naklad);
+        }
+        await updateDoc(doc(db, "zapytania", id), { wykonawca: wyk });
+        await setDoc(doc(db, "prywatne", id), { zlecenieTabela: zid, nakladZlecony: naklad }, { merge: true });
+        pryw.zlecenieTabela = zid; pryw.nakladZlecony = naklad;
+        info(fReal.zlecenie.value === "__nowe" ? "Zlecenie utworzone w tabeli zleceń. Drukarnia widzi teraz pola na numer listu przewozowego."
+          : (wyk ? "Zapisano. Drukarnia widzi teraz pola na numer listu przewozowego." : "Zapisano."));
+      } catch (err) { info("Błąd: " + (err.code || err.message)); }
+    };
     const ref = doc(db, "zapytania", id);
     const zmien = (d, t) => updateDoc(ref, d).then(() => info(t)).catch((e) => info("Błąd: " + e.code));
     document.getElementById("komunikat")?.addEventListener("click", () => {
@@ -696,7 +762,8 @@ function widokListaDrukarnia() {
     const karta = (z) => `<a class="card" href="#/z/${z.id}"><div class="row" style="justify-content:space-between"><strong>${esc(z.tytul)}</strong>${otwarte.includes(z) ? '<span class="tag ok">otwarte</span>' : '<span class="tag muted">zakończone</span>'}</div>
       <span class="small muted">Nakłady: ${esc((z.naklady || []).join(" / "))}</span>
       <span class="small">Koniec: ${fmtData(z.koniec)}${otwarte.includes(z) ? " · zostało " + timerHtml(z.koniec) : ""}</span>
-      ${z.najnizsze && otwarte.includes(z) ? `<span class="small warn">Ostatnie godziny licytacji — sprawdź swoją ofertę</span>` : ""}</a>`;
+      ${z.najnizsze && otwarte.includes(z) ? `<span class="small warn">Ostatnie godziny licytacji — sprawdź swoją ofertę</span>` : ""}
+      ${z.wykonawca === ja.email ? `<span class="small ok"><strong>Zlecenie przekazane Państwu do realizacji</strong> — po nadaniu podaj numer listu przewozowego</span>` : ""}</a>`;
     document.getElementById("lista").innerHTML = (otwarte.length ? `<h2>Otwarte</h2><div class="cards">${otwarte.map(karta).join("")}</div>` : "<p>Brak otwartych zapytań.</p>") +
       (reszta.length ? `<h2>Zakończone</h2><div class="cards">${reszta.slice(0, 30).map(karta).join("")}</div>` : "");
   }, (e) => { document.getElementById("lista").innerHTML = `<p class="err">Błąd odczytu: ${esc(e.code)}</p>`; }));
@@ -704,8 +771,9 @@ function widokListaDrukarnia() {
 
 function widokZapytanieDrukarnia(id) {
   $app.innerHTML = `<p class="muted">Ładowanie…</p>`;
-  let z = null, moja = null, edytuje = false;
+  let z = null, moja = null, edytuje = false, wysylka = null;
   const MAKS_PLIK = 700 * 1024;
+  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "wysylka", ja.email), (s) => { wysylka = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => {}));
   odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id), (s) => { z = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => { $app.innerHTML = `<p class="err">Brak dostępu do tego zapytania.</p>`; }));
   odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "oferty", ja.email), (s) => { moja = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => {}));
   function rysuj() {
@@ -727,6 +795,15 @@ function widokZapytanieDrukarnia(id) {
         if (reszta.length) h += `<p class="warn" style="margin-bottom:0"><strong>Najniższa cena do pobicia</strong> (netto z transportem): ${reszta.map(([n, v]) => `${esc(n)} egz. — <strong>${zl(v)}</strong>${mojaC(n) != null ? ` <span class="small">(Twoja: ${zl(mojaC(n))})</span>` : ""}`).join(" · ")}</p>`;
         return h; })() : ""}
       </div>
+      ${z.wykonawca === ja.email ? `<h2>Wysyłka do klienta</h2>
+        <div class="box dbl"><p style="margin-top:0"><strong>Zlecenie zostało przekazane Państwu do realizacji.</strong> Po nadaniu przesyłki prosimy podać firmę kurierską i numer listu przewozowego — dalej śledzimy ją sami.</p>
+        <form id="fWys" class="grid">
+          <label>Firma kurierska<select name="kurier"><option value="">— wybierz —</option>${KURIERZY.map((k) => `<option ${wysylka?.kurier === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
+          <label>Numer listu przewozowego<input name="numer" value="${esc(wysylka?.numer || "")}" placeholder="np. 80885050557" maxlength="300"></label>
+          <div style="align-self:end"><button class="primary" type="submit">${wysylka ? "Zapisz zmianę" : "Zapisz numer listu"}</button></div>
+        </form>
+        ${wysylka ? `<p class="small ok" style="margin-bottom:0">Zapisano: ${esc(wysylka.kurier)} ${esc(wysylka.numer)} (${fmtData(wysylka.zmieniono)}). Dziękujemy!</p>` : `<p class="small muted" style="margin-bottom:0">Jeśli paczek jest kilka, wpisz numer pierwszej (głównej) przesyłki.</p>`}
+        </div>` : ""}
       <h2>Specyfikacja</h2>${terminyHtml(z)}<div class="box pre">${esc(z.specyfikacja)}</div>
       ${z.plikiLink ? `<p>Pliki / makieta: <a href="${esc(z.plikiLink)}" target="_blank" rel="noopener">${esc(z.plikiLink)}</a></p>` : ""}
       <h2>${otwarte ? (moja ? "Zmień ofertę" : "Złóż ofertę") : "Twoja oferta"}</h2>
@@ -749,6 +826,21 @@ function widokZapytanieDrukarnia(id) {
         ${otwarte ? `<div class="row" style="margin-top:12px"><button class="primary" type="submit">${moja ? "Zapisz zmiany" : "Złóż ofertę"}</button>
           <span class="small muted">Nakład, którego nie wyceniasz, zostaw pusty. Ceny innych drukarń nie są widoczne.</span></div>` : `<p class="muted">Licytacja zakończona — dziękujemy. Wynik przekażemy mailowo.</p>`}
       </form>`;
+    const fWys = document.getElementById("fWys");
+    if (fWys) {
+      fWys.addEventListener("focusin", () => edytuje = true);
+      fWys.addEventListener("focusout", () => setTimeout(() => { if (!fWys.contains(document.activeElement)) edytuje = false; }, 200));
+      fWys.onsubmit = async (e) => {
+        e.preventDefault();
+        const kurier = fWys.kurier.value, numer = fWys.numer.value.trim();
+        if (!kurier) return info("Wybierz firmę kurierską.");
+        if (!numer) return info("Wpisz numer listu przewozowego.");
+        try {
+          await setDoc(doc(db, "zapytania", id, "wysylka", ja.email), { kurier, numer, zmieniono: serverTimestamp() });
+          edytuje = false; info("Numer listu zapisany. Dziękujemy!");
+        } catch (err) { info(err.code === "permission-denied" ? "Nie można zapisać — zlecenie nie jest przypisane do Państwa." : "Błąd: " + err.code); }
+      };
+    }
     const f = document.getElementById("f");
     f.addEventListener("focusin", () => edytuje = true);
     f.addEventListener("focusout", () => setTimeout(() => { if (!f.contains(document.activeElement)) edytuje = false; }, 200));
