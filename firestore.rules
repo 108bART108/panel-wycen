@@ -27,20 +27,44 @@ service cloud.firestore {
       allow read: if admin() || (drukarnia() && mojEmail() in resource.data.zaproszeni);
       allow write: if admin();
 
+      // Czy drukarnia może teraz zapisać ofertę: licytacja otwarta i trwa
+      // ALBO jest wykonawcą zlecenia, a Ty poprosiłeś o nową kalkulację (pole „kalkulacja”).
+      function mozeWycenic() {
+        return (zapytanie(id).status == 'otwarte' && request.time < zapytanie(id).koniec)
+          || (zapytanie(id).get('wykonawca', '') == mojEmail() && zapytanie(id).get('kalkulacja', false) == true);
+      }
+
       // Oferty — każda drukarnia ma jeden dokument (id = jej e-mail), widzi tylko swój.
-      // Zapis tylko gdy: zaproszona, licytacja otwarta i nie minął jej koniec.
       match /oferty/{em} {
         allow read: if admin() || (drukarnia() && em == mojEmail());
         allow create, update: if drukarnia()
           && em == mojEmail()
           && mojEmail() in zapytanie(id).zaproszeni
-          && zapytanie(id).status == 'otwarte'
-          && request.time < zapytanie(id).koniec
+          && mozeWycenic()
           && request.resource.data.email == mojEmail()
           && request.resource.data.keys().hasOnly(['drukarnia', 'email', 'pozycje', 'uwagi', 'wykrojnik', 'zlozono', 'zmieniono'])
           && request.resource.data.pozycje is list
           && request.resource.data.pozycje.size() <= 20;
         allow delete: if admin();
+      }
+
+      // Plik dołączony do oferty (do 700 KB, base64) — te same warunki co oferta.
+      match /pliki/{em} {
+        allow read: if admin() || (drukarnia() && em == mojEmail());
+        allow create, update: if drukarnia() && em == mojEmail() && mojEmail() in zapytanie(id).zaproszeni && mozeWycenic()
+          && request.resource.data.email == mojEmail() && request.resource.data.dane is string && request.resource.data.dane.size() < 1000000;
+        allow delete: if admin() || (drukarnia() && em == mojEmail() && mozeWycenic());
+      }
+
+      // Powiadomienia dla drukarni (nowe zlecenie, pliki do druku, zmiany, wiadomości).
+      // Zdarzenia dopisujesz Ty (panel i tabela zleceń); drukarnia zmienia tylko
+      // „przeczytano” i „potwierdzono” (przyjęcie zlecenia).
+      match /powiadomienia/{em} {
+        allow read: if admin() || (drukarnia() && em == mojEmail());
+        allow write: if admin();
+        allow update: if drukarnia() && em == mojEmail()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['przeczytano', 'potwierdzono'])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['potwierdzono']) || zapytanie(id).get('wykonawca', '') == mojEmail());
       }
 
       // Wysyłka — numer listu przewozowego podaje drukarnia, której przekazano zlecenie (pole „wykonawca”).
@@ -58,6 +82,7 @@ service cloud.firestore {
 
     // Dane klientów i wygenerowane oferty — tylko administrator.
     match /prywatne/{id} { allow read, write: if admin(); }
+    // (usuwanie zapytania: panel admina kasuje najpierw oferty, pliki, wysyłkę i powiadomienia, potem samo zapytanie)
 
     // Tabela zleceń (od 12.2026 w tej samej bazie). Dostęp ma wyłącznie admin
     // do własnego dokumentu - drukarnie, choć też są zalogowane, nie zobaczą
