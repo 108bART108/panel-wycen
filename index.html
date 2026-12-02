@@ -147,11 +147,11 @@ async function mailNatychmiast(dane) {
   } catch (e) { return { ok: false, blad: e.message }; }
 }
 // drukarnia → powiadomienie dla Ciebie (potwierdzenie przyjęcia, nowa kalkulacja)
-async function powiadomAdmina(zid, typ) {
+async function powiadomAdmina(zid, typ, inne = {}) {
   try {
     const t = await auth.currentUser.getIdToken();
     await fetch(`${KONFIG.plikiApi}/drukarnia/powiadom`, { method: "POST", headers: { Authorization: "Bearer " + t, "Content-Type": "text/plain" },
-      body: JSON.stringify({ zapytanie: zid, typ, nazwa: ja.nazwa, panel: PANEL_URL + "#/z/" + zid }) });
+      body: JSON.stringify({ zapytanie: zid, typ, nazwa: ja.nazwa, panel: PANEL_URL + "#/z/" + zid, ...inne }) });
   } catch (e) {}
 }
 // zaproszenia wysyłane od razu z panelu (bot co 30 min jest tylko zapasem — pomija drukarnie z listy „powiadomieni”)
@@ -172,6 +172,18 @@ async function wyslijZaproszenia(zid, z, emaile, nazwy = {}) {
   if (wyslane.length) await updateDoc(doc(db, "zapytania", zid), { powiadomieni: arrayUnion(...wyslane) });
   return { wyslane, bledy };
 }
+// ten sam komunikat do wielu drukarń: mail od razu + wpis w ich panelu
+async function powiadomDrukarnie(zid, emaile, budujMail, zdarzenie) {
+  const wyslane = [], bledy = [];
+  for (const em of emaile) {
+    const m = await mailNatychmiast({ do: em, ...budujMail(em) });
+    (m.ok ? wyslane : bledy).push(m.ok ? em : `${em}: ${m.blad || "błąd"}`);
+    if (zdarzenie) await dodajZdarzenie(zid, em, typeof zdarzenie === "function" ? zdarzenie(em) : zdarzenie).catch(() => {});
+  }
+  return { wyslane, bledy };
+}
+const wynikMaili = (w, co) => w.bledy.length ? `${co}: wysłano ${w.wyslane.length}, NIE wyszły: ${w.bledy.join("; ")}` : `${co}: wysłano ${w.wyslane.length}.`;
+const czasDoKonca = (k) => { const h = (data(k) - Date.now()) / 3600e3; return h >= 1.5 ? `około ${Math.round(h)} h` : "niecałą godzinę"; };
 function zdarzeniaHtml(lista) {
   return lista.slice().reverse().map((z) => `<div class="zd"><b>${IKONY[z.typ] || "🔔"} ${esc(z.tytul)}</b>${z.tekst ? `<span style="white-space:pre-wrap">${esc(z.tekst)}</span><br>` : ""}<span class="kiedy">${fmtData(z.kiedy)}</span></div>`).join("");
 }
@@ -362,7 +374,7 @@ async function widokNowe(id = null) {
         const stare = data(z.koniec);
         if (stare && Math.abs(stare - koniec) > 60000) { dane.komunikatWyslany = false; dane.przypomnienieWyslane = false; }   // przedłużenie = nowy komunikat przed nowym końcem
         const zm = opisZmian(z, dane);
-        if (zm.length && z.status === "otwarte") { dane.zmianyDoWyslania = zm; dane.zmianaData = serverTimestamp(); }
+        if (zm.length && z.status === "otwarte") dane.zmianaData = serverTimestamp();
         await updateDoc(doc(db, "zapytania", id), dane);
         const noweZapr = dane.status === "otwarte" ? zaproszeni.filter((em) => !(z.powiadomieni || []).includes(em)) : [];
         if (noweZapr.length) await wyslijZaproszenia(id, dane, noweZapr, Object.fromEntries(drukarnie.map((d) => [d.id, d.nazwa])));
@@ -374,10 +386,17 @@ async function widokNowe(id = null) {
             wstep: `w zleceniu „${dane.tytul}”, które realizujecie Państwo dla IB Projekt Printing, wprowadziłem zmiany.` + (prosbaKalk ? " Proszę o nową kalkulację — formularz oferty w panelu jest ponownie otwarty." : " Proszę o uwzględnienie ich w realizacji."),
             lista: zm, pre: dane.specyfikacja, przycisk: { tekst: prosbaKalk ? "Przelicz w panelu" : "Zobacz zlecenie w panelu", url: PANEL_URL + "#/z/" + id } });
           info("Zapisano. Drukarnia widzi komunikat w panelu" + (m.ok ? " i dostała maila." : " — mail NIE wyszedł: " + (m.blad || "")), 7000);
-        } else if (zm.length) {
-          if (z.status === "otwarte") for (const em of (z.powiadomieni || [])) await dodajZdarzenie(id, em, { typ: "zmiana", tytul: "Zapytanie zostało zmienione — sprawdź ofertę", tekst: zm.join("; ") }).catch(() => {});
-          info("Zapisano. Drukarnie dostaną mail o zmianach (do 30 min) i komunikat w panelu: " + zm.join("; "), 6000);
-        }
+        } else if (zm.length && z.status === "otwarte") {
+          // zmiany w trwającej licytacji: mail od razu do drukarń, które już dostały zaproszenie (nowe dostały pełne zaproszenie)
+          const odbiorcy = (z.powiadomieni || []).filter((em) => zaproszeni.includes(em));
+          const dzien = (v) => new Date(v + "T00:00").toLocaleDateString("pl-PL");
+          const w = await powiadomDrukarnie(id, odbiorcy, () => ({ temat: `Zmiana w zapytaniu: ${dane.tytul}`,
+            wstep: `w zapytaniu „${dane.tytul}” wprowadziłem zmiany. Oferty przyjmuję do ${fmtData(dane.koniec)}. Jeśli zmiany wpływają na cenę lub termin — proszę o aktualizację oferty w panelu.`,
+            lista: zm, wiersze: [...(dane.terminPlikow ? [["Przekazanie plików do drukarni", dzien(dane.terminPlikow)]] : []), ...(dane.terminDostawy ? [["Doręczenie do klienta", dzien(dane.terminDostawy)]] : [])],
+            pre: dane.specyfikacja, przycisk: { tekst: "Zobacz zapytanie", url: PANEL_URL + "#/z/" + id } }),
+            { typ: "zmiana", tytul: "Zapytanie zostało zmienione — sprawdź ofertę", tekst: zm.join("; ") });
+          info("Zapisano. " + wynikMaili(w, "Mail o zmianach"), 7000);
+        } else if (zm.length) info("Zapisano.");
       } else {
         const r = await addDoc(collection(db, "zapytania"), { ...dane, utworzono: serverTimestamp(), powiadomieni: [], komunikatWyslany: false, liczbaOfert: 0 });
         zid = r.id;
@@ -641,16 +660,73 @@ function widokZapytanieAdmin(id) {
     });
     const ref = doc(db, "zapytania", id);
     const zmien = (d, t) => updateDoc(ref, d).then(() => info(t)).catch((e) => info("Błąd: " + e.code));
-    document.getElementById("komunikat")?.addEventListener("click", () => {
+    const doZaproszonych = () => (z.powiadomieni || []).filter((em) => (z.zaproszeni || []).includes(em));
+    document.getElementById("komunikat")?.addEventListener("click", async () => {
       const n = najnizszeZ(z, oferty);
       if (!Object.keys(n).length) return info("Nie ma jeszcze żadnych ofert.");
-      if (confirm("Drukarnie, które złożyły oferty, dostaną mailem najniższą cenę (bez nazwy drukarni), a drukarnia z najniższą ceną — pytanie o rabat. Wysłać?")) zmien({ najnizsze: n, wyslijKomunikatTeraz: true }, "Komunikat wyśle bot w ciągu 30 min. Najniższa cena już jest widoczna w panelu drukarń.");
+      if (!confirm("Drukarnie, które złożyły oferty, dostaną TERAZ mailem najniższą cenę (bez nazwy drukarni), a drukarnia z najniższą ceną — pytanie o rabat. Wysłać?")) return;
+      info("Wysyłam…", 20000);
+      const czas = czasDoKonca(z.koniec), koniec = fmtData(z.koniec);
+      const w = await powiadomDrukarnie(id, oferty.map((o) => o.id), (em) => {
+        const o = oferty.find((x) => x.id === em), mojaP = (nk) => (o.pozycje || []).find((p) => +p.naklad === +nk && liczba(p.cena) > 0);
+        const moje = Object.entries(n).filter(([nk, min]) => mojaP(nk) && razem(mojaP(nk)) <= min + 0.001);
+        if (moje.length) {
+          const pozostale = Object.entries(n).filter(([nk]) => !moje.some(([m]) => m === nk) && mojaP(nk));
+          return { temat: `Pytanie o rabat — ${z.tytul}`,
+            wstep: `dziękuję za ofertę na „${z.tytul}”. Do końca licytacji (${koniec}) zostało ${czas}.\n\nCzy jest możliwy jakiś rabat? Jeśli tak, wystarczy zmienić cenę w panelu do końca licytacji (można też dołączyć plik z ofertą) albo odpowiedzieć na tego maila.`,
+            wiersze: moje.map(([nk]) => [`Państwa oferta — ${nk} egz.`, zl(razem(mojaP(nk))) + " netto z transportem"]),
+            lista: pozostale.map(([nk, v]) => `Dla nakładu ${nk} egz. obecnie najniższa cena netto z transportem to ${zl(v)}`),
+            przycisk: { tekst: "Zmień ofertę", url: PANEL_URL + "#/z/" + id }, stopka: "Jeśli rabat nie jest możliwy — nic nie trzeba robić, oferta pozostaje ważna." };
+        }
+        return { temat: `Cena do pobicia: ${z.tytul} — zostało ${czas}`,
+          wstep: `dziękuję za ofertę na „${z.tytul}”. Do końca licytacji (${koniec}) zostało ${czas}. Obecnie najniższa cena netto (druk + transport):`,
+          wiersze: Object.entries(n).map(([nk, v]) => [`${nk} egz.`, `${zl(v)}${mojaP(nk) ? ` (Państwa: ${zl(razem(mojaP(nk)))})` : " (nie wyceniono)"}`]),
+          przycisk: { tekst: "Zmień ofertę", url: PANEL_URL + "#/z/" + id }, stopka: "Jeśli mogą Państwo zaproponować lepsze warunki, ofertę można zmienić w panelu do końca licytacji. Nie podajemy nazw innych drukarń ani szczegółów ich ofert." };
+      });
+      await updateDoc(doc(db, "zapytania", id), { najnizsze: n, wyslijKomunikatTeraz: false, komunikatData: serverTimestamp() });
+      info(wynikMaili(w, "Komunikat o najniższej cenie"), 7000);
     });
-    document.getElementById("plus24")?.addEventListener("click", () => zmien({ koniec: Timestamp.fromDate(new Date(data(z.koniec).getTime() + 24 * 3600e3)), komunikatWyslany: false, przypomnienieWyslane: false,
-      zmianyDoWyslania: [`koniec licytacji przedłużony do ${fmtData(new Date(data(z.koniec).getTime() + 24 * 3600e3))}`], zmianaData: serverTimestamp() }, "Przedłużono o 24 h — drukarnie dostaną informację."));
-    document.getElementById("wznow")?.addEventListener("click", () => zmien({ koniec: Timestamp.fromDate(new Date(Math.max(Date.now(), data(z.koniec).getTime()) + 24 * 3600e3)), status: "otwarte", komunikatWyslany: false, przypomnienieWyslane: false, podsumowanieWyslane: false }, "Wznowiono na 24 h."));
-    document.getElementById("zakoncz")?.addEventListener("click", () => { if (confirm("Zakończyć licytację teraz? Drukarnie nie będą mogły już zmieniać ofert.")) zmien({ koniec: Timestamp.fromDate(new Date()) }, "Zakończono — podsumowanie wyśle bot."); });
-    document.getElementById("anuluj")?.addEventListener("click", () => { if (confirm("Anulować zapytanie?")) zmien({ status: "anulowane" }, "Anulowano."); });
+    // przedłużenie / wznowienie: mail od razu + wpis w panelu drukarń
+    async function nowyKoniec(nowy, wznow) {
+      const dane = { koniec: Timestamp.fromDate(nowy), komunikatWyslany: false, przypomnienieWyslane: false, zmianaData: serverTimestamp() };
+      if (wznow) Object.assign(dane, { status: "otwarte", podsumowanieWyslane: false });
+      await updateDoc(doc(db, "zapytania", id), dane);
+      const tekst = `${wznow ? "Licytacja wznowiona" : "Koniec licytacji przedłużony"} do ${fmtData(nowy)}`;
+      const w = await powiadomDrukarnie(id, doZaproszonych(), () => ({ temat: `${wznow ? "Licytacja wznowiona" : "Przedłużenie licytacji"}: ${z.tytul}`,
+        wstep: wznow ? `licytacja „${z.tytul}” została wznowiona. Ofertę można złożyć lub zmienić w panelu do ${fmtData(nowy)}.`
+          : `koniec licytacji „${z.tytul}” został przedłużony do ${fmtData(nowy)}. Do tego czasu można złożyć lub zmienić ofertę w panelu.`,
+        przycisk: { tekst: "Zobacz zapytanie", url: PANEL_URL + "#/z/" + id } }),
+        { typ: "zmiana", tytul: tekst, tekst: "Ofertę można złożyć lub zmienić do " + fmtData(nowy) + "." });
+      info(`${tekst}. ` + wynikMaili(w, "Mail do drukarń"), 7000);
+    }
+    document.getElementById("plus24")?.addEventListener("click", () => nowyKoniec(new Date(data(z.koniec).getTime() + 24 * 3600e3), false).catch((e) => info("Błąd: " + (e.code || e.message))));
+    document.getElementById("wznow")?.addEventListener("click", () => nowyKoniec(new Date(Math.max(Date.now(), data(z.koniec).getTime()) + 24 * 3600e3), true).catch((e) => info("Błąd: " + (e.code || e.message))));
+    document.getElementById("zakoncz")?.addEventListener("click", async () => {
+      if (!confirm("Zakończyć licytację teraz? Drukarnie nie będą mogły już zmieniać ofert. Podsumowanie dostaniesz od razu mailem.")) return;
+      try {
+        const n = najnizszeZ(z, oferty);
+        await updateDoc(doc(db, "zapytania", id), { koniec: Timestamp.fromDate(new Date()), status: "zakonczone", zakonczono: serverTimestamp(), najnizsze: n, podsumowanieWyslane: true });
+        const lista = [];
+        for (const nk of z.naklady || []) {
+          const r = oferty.map((o) => ({ o, p: (o.pozycje || []).find((p) => +p.naklad === +nk && liczba(p.cena) > 0) })).filter((x) => x.p).sort((a, b) => razem(a.p) - razem(b.p));
+          lista.push(`${nk} egz.: ` + (r.length ? r.slice(0, 6).map((x, i) => `${i + 1}. ${x.o.drukarnia || x.o.id} — ${zl(razem(x.p))}, ${x.p.termin} dni`).join(" · ") : "brak ofert"));
+        }
+        const m = await mailNatychmiast({ do: auth.currentUser.email, temat: `Licytacja zakończona: ${z.tytul} — ustal marżę`,
+          wstep: `licytacja „${z.tytul}” została zakończona. Ofert: ${oferty.length} z ${(z.zaproszeni || []).length} zaproszonych drukarń.${pryw.klient ? " Klient: " + pryw.klient + "." : ""}`,
+          lista, przycisk: oferty.length ? { tekst: "Przygotuj ofertę PDF dla klienta", url: PANEL_URL + "#/oferta/" + id } : null });
+        info("Zakończono." + (m.ok ? " Podsumowanie wysłane mailem." : " Podsumowanie NIE wyszło: " + (m.blad || "")), 6000);
+      } catch (e) { info("Błąd: " + (e.code || e.message)); }
+    });
+    document.getElementById("anuluj")?.addEventListener("click", async () => {
+      if (!confirm("Anulować zapytanie? Zaproszone drukarnie dostaną od razu maila, że zapytanie jest nieaktualne.")) return;
+      try {
+        await updateDoc(doc(db, "zapytania", id), { status: "anulowane" });
+        const w = await powiadomDrukarnie(id, doZaproszonych(), () => ({ temat: `Zapytanie anulowane: ${z.tytul}`,
+          wstep: `zapytanie „${z.tytul}” zostało anulowane — nie trzeba już składać ani zmieniać oferty. Dziękuję za zaangażowanie i zapraszam do kolejnych zapytań.` }),
+          { typ: "wycofane", tytul: "Zapytanie anulowane", tekst: "Nie trzeba już składać ani zmieniać oferty." });
+        info("Anulowano. " + wynikMaili(w, "Mail do drukarń"), 7000);
+      } catch (e) { info("Błąd: " + (e.code || e.message)); }
+    });
   }
 }
 
@@ -733,15 +809,25 @@ async function widokOfertaKlienta(id) {
     let zasoby;
     try { zasoby = await zaladujPdfMake(); } catch (err) { return info("Nie udało się wczytać krojów pisma (folder fonty/): " + err.message, 6000); }
     const nazwaPliku = `Oferta_${numer.replace(/\//g, "-")}_${dane.klient.replace(/[^\p{L}\p{N}]+/gu, "_").slice(0, 40)}.pdf`;
-    window.pdfMake.createPdf(dokumentOferty(dane, zasoby)).download(nazwaPliku);
+    const pdf = window.pdfMake.createPdf(dokumentOferty(dane, zasoby));
+    pdf.download(nazwaPliku);
     const rekord = { numer, data: Timestamp.fromDate(dzis), pozycje: poz.map(({ naklad, netto, brutto, vat, termin, koszt, drukarnia }) => ({ naklad, netto, brutto, vat, termin, koszt, drukarnia })) };
     const stare = pryw.oferty || [];
     await setDoc(doc(db, "prywatne", id), { klient: dane.klient, osoba: dane.osoba, email: f.email.value.trim(), dotyczy: dane.dotyczy, oferty: [...stare, rekord] }, { merge: true });
     info(`Oferta ${numer} pobrana jako PDF.`, 5000);
-    if (f.email.value.trim()) {
-      const temat = encodeURIComponent(`Oferta ${numer} — ${dane.dotyczy}`);
-      const tresc = encodeURIComponent(`Dzień dobry${dane.osoba ? ", " + dane.osoba : ""},\n\nw załączniku przesyłam ofertę ${numer} dotyczącą: ${dane.dotyczy}.\nOferta jest ważna do ${fmtDzien(wazna)}. Chętnie odpowiem na pytania i dopasuję ofertę.\n\nPozdrawiam\n${KONFIG.firma.osoba}\n${KONFIG.firma.nazwa}\ntel. ${KONFIG.firma.telefon}`);
-      if (confirm("Otworzyć gotowego maila do klienta? (PDF dołączysz z folderu Pobrane)")) location.href = `mailto:${f.email.value.trim()}?subject=${temat}&body=${tresc}`;
+    const emailKl = f.email.value.trim();
+    if (emailKl) {
+      const wstep = `w załączniku przesyłam ofertę ${numer} dotyczącą: ${dane.dotyczy}.\nOferta jest ważna do ${fmtDzien(wazna)}. Chętnie odpowiem na pytania i dopasuję ofertę.`;
+      if (confirm(`Wysłać ofertę ${numer} do klienta TERAZ mailem (PDF w załączniku) na adres ${emailKl}?\n\nKopię dostaniesz na swoją skrzynkę.`)) {
+        info("Wysyłam ofertę…", 20000);
+        const b64 = await new Promise((ok) => pdf.getBase64(ok));
+        const m = await mailNatychmiast({ do: emailKl, temat: `Oferta ${numer} — ${dane.dotyczy}`, wstep: (dane.osoba ? dane.osoba + ",\n\n" : "") + wstep,
+          zalacznik: { nazwa: nazwaPliku, typ: "application/pdf", dane: b64 }, kopiaDoMnie: true });
+        if (m.ok) info(`Oferta ${numer} wysłana do klienta (${emailKl}).`, 7000);
+        else if (confirm("Mail nie wyszedł (" + (m.blad || "błąd") + "). Otworzyć zamiast tego program pocztowy? PDF dołączysz z folderu Pobrane.")) {
+          location.href = `mailto:${emailKl}?subject=${encodeURIComponent(`Oferta ${numer} — ${dane.dotyczy}`)}&body=${encodeURIComponent(`Dzień dobry${dane.osoba ? ", " + dane.osoba : ""},\n\n${wstep}\n\nPozdrawiam\n${KONFIG.firma.osoba}\n${KONFIG.firma.nazwa}\ntel. ${KONFIG.firma.telefon}`)}`;
+        }
+      }
     }
   };
 }
@@ -1134,7 +1220,7 @@ function widokZapytanieDrukarnia(id) {
           await deleteDoc(doc(db, "zapytania", id, "pliki", ja.email)).catch(() => {});
         }
         edytuje = false; if (z.wykonawca === ja.email && z.kalkulacja) { powiadomAdmina(id, "kalkulacja"); info("Nowa kalkulacja wysłana — IB Projekt Printing dostał powiadomienie. Dziękujemy!", 6000); }
-        else info("Oferta zapisana. Dziękujemy!");
+        else { powiadomAdmina(id, "oferta", { nowa: !moja }); info("Oferta zapisana. Dziękujemy!"); }
       } catch (err) { info(err.code === "permission-denied" ? "Nie można zapisać — licytacja mogła się zakończyć." : "Błąd: " + err.code); }
     };
   }
