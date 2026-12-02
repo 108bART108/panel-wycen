@@ -7,7 +7,10 @@ Dla każdego otwartego zapytania:
                      drukarnie, które złożyły ofertę, dostają najniższą cenę do pobicia — BEZ nazwy drukarni.
                      Od tej chwili najniższa cena jest też widoczna w panelu drukarń i aktualizowana co 30 min.
   1a. ZMIANY       — gdy zmienisz otwarte zapytanie (specyfikacja, nakłady, terminy, koniec…), zaproszone drukarnie dostają maila z listą zmian.
-  1b. NOWA OFERTA  — gdy drukarnia złoży lub zmieni ofertę, dostajesz maila (raz na każdą zmianę, zbiorczo co 30 min).
+  1b. NOWA OFERTA  — od 12.2026 mail wysyła od razu serwer plików (Cloudflare), gdy drukarnia zapisze ofertę w panelu.
+  Od 12.2026 panel sam wysyła od razu: zaproszenia, zmiany, przedłużenie/wznowienie, anulowanie, komunikat „Wyślij teraz”,
+  podsumowanie po „Zakończ teraz”. Bot zostaje do rzeczy zależnych od czasu (komunikat 2 h i przypomnienie 6 h przed końcem,
+  zamknięcie po upływie czasu) oraz jako zapas dla zaproszeń, które nie wyszły.
   2b. PRZYPOMNIENIE — na 6 h przed końcem drukarnie, które NIE złożyły jeszcze oferty, dostają przypomnienie.
   3. ZAMKNIĘCIE    — po końcu: status „zakonczone”, ranking ofert i mail do Ciebie: najniższa oferta + link
                      „ustal marżę i wygeneruj PDF dla klienta”.
@@ -327,21 +330,7 @@ def przetworz(baza, poczta, teraz=None, sucho=False):
         if len(oferty) != z.get("liczbaOfert"):
             zmiany["liczbaOfert"] = len(oferty)
 
-        # 1b. powiadomienie dla Ciebie o nowych / zmienionych ofertach
-        znane = dict(z.get("ofertyZgloszone") or {})
-        zmienione = []
-        for em, o in oferty:
-            zm = o.get("zmieniono")
-            if not zm:
-                continue
-            klucz = zm.isoformat() if hasattr(zm, "isoformat") else str(zm)
-            if znane.get(em) != klucz:
-                zmienione.append((em, o, em not in znane))
-                znane[em] = klucz
-        if zmienione:
-            temat, tresc = mail_nowe_oferty(z, zid, zmienione, najnizsze(z, oferty))
-            if poczta.wyslij(ADMIN_EMAIL, temat, tresc):
-                zmiany["ofertyZgloszone"] = znane
+        # 1b. powiadomienie o nowych ofertach wysyła od razu serwer plików (panel drukarni → Worker) — bot już go nie dubluje
 
         # 2. komunikat „cena do pobicia”
         najn = najnizsze(z, oferty)
