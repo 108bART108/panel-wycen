@@ -166,7 +166,7 @@ async function wyslijZaproszenia(zid, z, emaile, nazwy = {}) {
     const m = await mailNatychmiast({ do: em, temat: `Nowe zapytanie ofertowe: ${z.tytul} (do ${fmtData(z.koniec)})`,
       wstep: `${nazwy[em] ? nazwy[em] + " — z" : "Z"}apraszam do złożenia oferty na: ${z.tytul}.`, wiersze, pre: z.specyfikacja || "",
       przycisk: { tekst: "Złóż ofertę w panelu", url: PANEL_URL + "#/z/" + zid },
-      stopka: `Ofertę można zmieniać do końca licytacji i dołączyć do niej plik (PDF). Na ${KONFIG.godzinyKomunikatu} h przed końcem drukarnie, które złożyły ofertę, otrzymają informację o aktualnie najniższej cenie (bez nazw drukarń).` });
+      stopka: "Ofertę można zmieniać do końca licytacji i dołączyć do niej plik (PDF)." });
     (m.ok ? wyslane : bledy).push(m.ok ? em : `${em}: ${m.blad || "błąd"}`);
   }
   if (wyslane.length) await updateDoc(doc(db, "zapytania", zid), { powiadomieni: arrayUnion(...wyslane) });
