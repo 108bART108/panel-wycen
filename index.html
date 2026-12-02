@@ -331,6 +331,8 @@ async function widokNowe(id = null) {
       <div class="row" style="margin-top:8px"><span class="small muted">Szybko:</span>
         ${[24, 48, 72, 120].map((h) => `<button type="button" class="small" data-h="${h}">+${h} h</button>`).join("")}</div>
       <label style="margin-top:10px">Specyfikacja dla drukarń<textarea name="specyfikacja" required style="min-height:170px">${esc(z.specyfikacja)}</textarea></label>
+      ${id ? `<label style="margin-top:10px">Komentarz do zmian <span class="small muted">(opcjonalnie — trafi do maila i komunikatu w panelu drukarń, np. „klient zmienił papier, proszę o aktualizację ceny”)</span>
+        <textarea name="komentarzZmian" style="min-height:70px" placeholder="Co i dlaczego się zmieniło…"></textarea></label>` : ""}
       ${zlecone ? `<label class="check" style="margin-top:12px;font-size:17px"><input type="checkbox" name="kalkulacja" ${z.kalkulacja ? "checked" : ""}>
         <span><strong>Ta zmiana wymaga nowej kalkulacji</strong> od drukarni realizującej zlecenie — otworzy się jej formularz oferty, dostanie komunikat w panelu i maila.</span></label>` : ""}
     </div>
@@ -374,27 +376,30 @@ async function widokNowe(id = null) {
         const stare = data(z.koniec);
         if (stare && Math.abs(stare - koniec) > 60000) { dane.komunikatWyslany = false; dane.przypomnienieWyslane = false; }   // przedłużenie = nowy komunikat przed nowym końcem
         const zm = opisZmian(z, dane);
+        const kom = (f.komentarzZmian?.value || "").trim().slice(0, 2000);
         if (zm.length && z.status === "otwarte") dane.zmianaData = serverTimestamp();
         await updateDoc(doc(db, "zapytania", id), dane);
         const noweZapr = dane.status === "otwarte" ? zaproszeni.filter((em) => !(z.powiadomieni || []).includes(em)) : [];
         if (noweZapr.length) await wyslijZaproszenia(id, dane, noweZapr, Object.fromEntries(drukarnie.map((d) => [d.id, d.nazwa])));
-        if (zlecone && (zm.length || prosbaKalk)) {
+        if (zlecone && (zm.length || prosbaKalk || kom)) {
           // zlecenie u drukarni: komunikat w jej panelu + mail od razu
-          const tekst = (zm.length ? "Zmiany: " + zm.join("; ") + "." : "") + (prosbaKalk ? "\nProsimy o nową kalkulację — formularz oferty jest ponownie otwarty." : "");
+          const tekst = (kom ? "Komentarz: " + kom + "\n" : "") + (zm.length ? "Zmiany:\n• " + zm.join("\n• ") : "") + (prosbaKalk ? "\nProsimy o nową kalkulację — formularz oferty jest ponownie otwarty." : "");
           await dodajZdarzenie(id, z.wykonawca, { typ: prosbaKalk ? "kalkulacja" : "zmiana", tytul: prosbaKalk ? "Zlecenie zmienione — prosimy o nową kalkulację" : "Zlecenie zostało zmienione", tekst });
           const m = await mailNatychmiast({ do: z.wykonawca, temat: (prosbaKalk ? "Prośba o nową kalkulację" : "Zmiana w zleceniu") + ": " + dane.tytul,
-            wstep: `w zleceniu „${dane.tytul}”, które realizujecie Państwo dla IB Projekt Printing, wprowadziłem zmiany.` + (prosbaKalk ? " Proszę o nową kalkulację — formularz oferty w panelu jest ponownie otwarty." : " Proszę o uwzględnienie ich w realizacji."),
+            wstep: `w zleceniu „${dane.tytul}”, które realizujecie Państwo dla IB Projekt Printing, wprowadziłem zmiany.` + (prosbaKalk ? " Proszę o nową kalkulację — formularz oferty w panelu jest ponownie otwarty." : " Proszę o uwzględnienie ich w realizacji.")
+              + (kom ? "\n\nKomentarz: " + kom : "") + (zm.length ? "\n\nCo się zmieniło:" : ""),
             lista: zm, pre: dane.specyfikacja, przycisk: { tekst: prosbaKalk ? "Przelicz w panelu" : "Zobacz zlecenie w panelu", url: PANEL_URL + "#/z/" + id } });
           info("Zapisano. Drukarnia widzi komunikat w panelu" + (m.ok ? " i dostała maila." : " — mail NIE wyszedł: " + (m.blad || "")), 7000);
-        } else if (zm.length && z.status === "otwarte") {
+        } else if ((zm.length || kom) && z.status === "otwarte") {
           // zmiany w trwającej licytacji: mail od razu do drukarń, które już dostały zaproszenie (nowe dostały pełne zaproszenie)
           const odbiorcy = (z.powiadomieni || []).filter((em) => zaproszeni.includes(em));
           const dzien = (v) => new Date(v + "T00:00").toLocaleDateString("pl-PL");
           const w = await powiadomDrukarnie(id, odbiorcy, () => ({ temat: `Zmiana w zapytaniu: ${dane.tytul}`,
-            wstep: `w zapytaniu „${dane.tytul}” wprowadziłem zmiany. Oferty przyjmuję do ${fmtData(dane.koniec)}. Jeśli zmiany wpływają na cenę lub termin — proszę o aktualizację oferty w panelu.`,
-            lista: zm, wiersze: [...(dane.terminPlikow ? [["Przekazanie plików do drukarni", dzien(dane.terminPlikow)]] : []), ...(dane.terminDostawy ? [["Doręczenie do klienta", dzien(dane.terminDostawy)]] : [])],
+            wstep: `w zapytaniu „${dane.tytul}” wprowadziłem zmiany. Oferty przyjmuję do ${fmtData(dane.koniec)}. Jeśli zmiany wpływają na cenę lub termin — proszę o aktualizację oferty w panelu.`
+              + (kom ? "\n\nKomentarz: " + kom : "") + (zm.length ? "\n\nCo się zmieniło:" : ""),
+            lista: zm,
             pre: dane.specyfikacja, przycisk: { tekst: "Zobacz zapytanie", url: PANEL_URL + "#/z/" + id } }),
-            { typ: "zmiana", tytul: "Zapytanie zostało zmienione — sprawdź ofertę", tekst: zm.join("; ") });
+            { typ: "zmiana", tytul: "Zapytanie zostało zmienione — sprawdź ofertę", tekst: (kom ? "Komentarz: " + kom + "\n" : "") + (zm.length ? "• " + zm.join("\n• ") : "") });
           info("Zapisano. " + wynikMaili(w, "Mail o zmianach"), 7000);
         } else if (zm.length) info("Zapisano.");
       } else {
@@ -411,11 +416,34 @@ async function widokNowe(id = null) {
 }
 
 // opis zmian w zapytaniu — trafia do maila dla drukarń
+// różnica specyfikacji linia po linii (LCS): „było → jest”, dodane, usunięte
+function roznicaLinii(a, b) {
+  const A = a.split("\n").map((x) => x.trim()).filter(Boolean), B = b.split("\n").map((x) => x.trim()).filter(Boolean);
+  const n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const ops = []; let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && A[i] === B[j]) { i++; j++; ops.push(null); }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) ops.push({ dod: B[j++] });
+    else ops.push({ us: A[i++] });
+  }
+  // sąsiednie „usunięte” + „dodane” łączymy w „było → jest”
+  const wynik = [], krotko = (t) => (t.length > 180 ? t.slice(0, 177) + "…" : t);
+  for (let k = 0; k < ops.length; k++) {
+    const blok = []; while (k < ops.length && ops[k]) blok.push(ops[k++]);
+    const us = blok.filter((o) => "us" in o).map((o) => o.us), dod = blok.filter((o) => "dod" in o).map((o) => o.dod);
+    const par = Math.min(us.length, dod.length);
+    for (let x = 0; x < par; x++) wynik.push(`specyfikacja — było: „${krotko(us[x])}” → jest: „${krotko(dod[x])}”`);
+    us.slice(par).forEach((t) => wynik.push(`specyfikacja — usunięto: „${krotko(t)}”`));
+    dod.slice(par).forEach((t) => wynik.push(`specyfikacja — dodano: „${krotko(t)}”`));
+  }
+  return wynik.length ? wynik.slice(0, 25) : ["specyfikacja — zmiany w formatowaniu (bez zmian w treści)"];
+}
 function opisZmian(stare, nowe) {
   const zm = [], dzien = (v) => (v ? new Date(v + "T00:00").toLocaleDateString("pl-PL") : "brak");
   if ((stare.tytul || "") !== nowe.tytul) zm.push(`tytuł: „${nowe.tytul}”`);
   if ((stare.naklady || []).join(",") !== nowe.naklady.join(",")) zm.push(`nakłady: ${nowe.naklady.join(" / ")} egz.`);
-  if ((stare.specyfikacja || "").trim() !== nowe.specyfikacja) zm.push("zmieniona specyfikacja");
+  if ((stare.specyfikacja || "").trim() !== nowe.specyfikacja) zm.push(...roznicaLinii(stare.specyfikacja || "", nowe.specyfikacja));
   if ((stare.plikiLink || "") !== nowe.plikiLink) zm.push(nowe.plikiLink ? "nowy link do plików" : "usunięto link do plików");
   if ((stare.terminPlikow || "") !== nowe.terminPlikow) zm.push(`termin przekazania plików: ${dzien(nowe.terminPlikow)}`);
   if ((stare.terminDostawy || "") !== nowe.terminDostawy) zm.push(`termin doręczenia do klienta: ${dzien(nowe.terminDostawy)}`);
