@@ -770,9 +770,19 @@ function widokListaDrukarnia() {
   }, (e) => { document.getElementById("lista").innerHTML = `<p class="err">Błąd odczytu: ${esc(e.code)}</p>`; }));
 }
 
+let ramkaZajeta = false;
+window.addEventListener("message", (e) => {
+  if (e.origin !== new URL(KONFIG.plikiApi).origin || !e.data) return;
+  const f = document.getElementById("ramkaDruk");
+  if (f && e.data.ibProjektWysokosc) f.style.height = Math.max(300, Math.min(4000, +e.data.ibProjektWysokosc + 24)) + "px";
+  if ("ibProjektZajety" in e.data) ramkaZajeta = !!e.data.ibProjektZajety;
+});
+
 function widokZapytanieDrukarnia(id) {
   $app.innerHTML = `<p class="muted">Ładowanie…</p>`;
   let z = null, moja = null, edytuje = false, wysylka = null, plikiDruk = null;
+  // ramka z plikami, proofami i uwagami (strona serwera plików) — nie przerysowujemy jej, gdy drukarnia w niej pracuje
+  const moznaRysowac = () => !edytuje && !ramkaZajeta && document.activeElement?.id !== "ramkaDruk";
   async function pobierzPlikiDruku() {
     plikiDruk = { laduje: true };
     try {
@@ -780,12 +790,12 @@ function widokZapytanieDrukarnia(id) {
       const r = await fetch(`${KONFIG.plikiApi}/drukarnia/pliki?zapytanie=${encodeURIComponent(id)}`, { headers: { Authorization: "Bearer " + t } });
       plikiDruk = r.ok ? await r.json() : { blad: true };
     } catch (e) { plikiDruk = { blad: true }; }
-    if (!edytuje) rysuj();
+    if (moznaRysowac()) rysuj();
   }
   const MAKS_PLIK = 700 * 1024;
-  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "wysylka", ja.email), (s) => { wysylka = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => {}));
-  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id), (s) => { z = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => { $app.innerHTML = `<p class="err">Brak dostępu do tego zapytania.</p>`; }));
-  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "oferty", ja.email), (s) => { moja = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => {}));
+  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "wysylka", ja.email), (s) => { wysylka = s.exists() ? s.data() : null; if (moznaRysowac()) rysuj(); }, () => {}));
+  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id), (s) => { z = s.exists() ? s.data() : null; if (moznaRysowac()) rysuj(); }, () => { $app.innerHTML = `<p class="err">Brak dostępu do tego zapytania.</p>`; }));
+  odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "oferty", ja.email), (s) => { moja = s.exists() ? s.data() : null; if (moznaRysowac()) rysuj(); }, () => {}));
   function rysuj() {
     if (!z) return;
     const otwarte = z.status === "otwarte" && data(z.koniec) > new Date();
@@ -805,12 +815,12 @@ function widokZapytanieDrukarnia(id) {
         if (reszta.length) h += `<p class="warn" style="margin-bottom:0"><strong>Najniższa cena do pobicia</strong> (netto z transportem): ${reszta.map(([n, v]) => `${esc(n)} egz. — <strong>${zl(v)}</strong>${mojaC(n) != null ? ` <span class="small">(Twoja: ${zl(mojaC(n))})</span>` : ""}`).join(" · ")}</p>`;
         return h; })() : ""}
       </div>
-      ${z.wykonawca === ja.email ? `<h2>Pliki do druku</h2>
-        <div class="box">${!plikiDruk || plikiDruk.laduje ? '<span class="muted">Ładowanie…</span>'
-          : plikiDruk.blad ? '<span class="warn">Nie udało się pobrać listy plików — odśwież stronę za chwilę.</span>'
-          : plikiDruk.pliki && plikiDruk.pliki.length ? `<table>${plikiDruk.pliki.map((f) => `<tr><td>${esc(f.nazwa)}</td><td class="num">${(f.rozmiar / 1048576).toFixed(1).replace(".", ",")} MB</td><td><a href="${esc(f.url)}">Pobierz</a></td></tr>`).join("")}</table>
-              <p class="small muted" style="margin-bottom:0">Pliki zaakceptowane przez IB Projekt Printing ${fmtData(plikiDruk.zatwierdzono)}. Link do pobrania jest ważny dobę — po tym czasie odśwież stronę.</p>`
-          : '<span class="muted">Pliki pojawią się tutaj, gdy klient je dostarczy, a IB Projekt Printing je sprawdzi i zaakceptuje.</span>'}</div>
+      ${z.wykonawca === ja.email ? `<h2>Pliki do druku, proofy i uwagi</h2>
+        ${!plikiDruk || plikiDruk.laduje ? '<div class="box"><span class="muted">Ładowanie…</span></div>'
+          : plikiDruk.blad ? '<div class="box"><span class="warn">Nie udało się pobrać plików — odśwież stronę za chwilę.</span></div>'
+          : plikiDruk.linkDrukarni ? `<p class="small muted">Tu pobierzesz pliki do druku, wyślesz proof do akceptacji albo uwagi do plików. O każdej odpowiedzi IB Projekt Printing dostaniesz też maila.</p>
+              <iframe id="ramkaDruk" src="${esc(plikiDruk.linkDrukarni)}?panel=1" title="Pliki do druku, proofy i uwagi" style="width:100%;height:640px;border:0;display:block"></iframe>`
+          : '<div class="box"><span class="muted">Pliki pojawią się tutaj, gdy klient je dostarczy, a IB Projekt Printing je sprawdzi i zaakceptuje. Wtedy w tym miejscu wyślesz też proof do akceptacji.</span></div>'}
         <h2>Wysyłka do klienta</h2>
         <div class="box dbl"><p style="margin-top:0"><strong>Zlecenie zostało przekazane Państwu do realizacji.</strong> Po nadaniu przesyłki prosimy podać firmę kurierską i numer listu przewozowego — dalej śledzimy ją sami.</p>
         <form id="fWys" class="grid">
