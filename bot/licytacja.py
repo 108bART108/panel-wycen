@@ -187,8 +187,7 @@ def mail_zaproszenie(z, zid, drukarnia):
             f"Oferty przyjmuję do: <strong>{fmt(koniec)}</strong>.</p>{terminy_html(z)}"
             f"<div style=\"white-space:pre-wrap;border:1px solid #ccc;padding:10px 12px;background:#fafafa\">{e(z.get('specyfikacja', ''))}</div>"
             f"<p style=\"margin-top:16px\"><a href=\"{PANEL_URL}#/z/{zid}\" style=\"background:#111;color:#fff;padding:10px 18px;text-decoration:none\">Złóż ofertę w panelu</a></p>"
-            f"<p style=\"font-size:14px;color:#555\">Ofertę można zmieniać do końca licytacji i dołączyć do niej plik (PDF). Na {int(GODZINY_KOMUNIKATU)} h przed końcem drukarnie, "
-            f"które złożyły ofertę, otrzymają informację o aktualnie najniższej cenie (bez nazw drukarń).</p>")
+            f"<p style=\"font-size:14px;color:#555\">Ofertę można zmieniać do końca licytacji i dołączyć do niej plik (PDF).</p>")
 
 
 def najnizsze_naklady(moja, najn):
