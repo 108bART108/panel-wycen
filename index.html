@@ -154,6 +154,24 @@ async function powiadomAdmina(zid, typ) {
       body: JSON.stringify({ zapytanie: zid, typ, nazwa: ja.nazwa, panel: PANEL_URL + "#/z/" + zid }) });
   } catch (e) {}
 }
+// zaproszenia wysyłane od razu z panelu (bot co 30 min jest tylko zapasem — pomija drukarnie z listy „powiadomieni”)
+async function wyslijZaproszenia(zid, z, emaile, nazwy = {}) {
+  const dzien = (v) => new Date(v + "T00:00").toLocaleDateString("pl-PL");
+  const wyslane = [], bledy = [];
+  for (const em of emaile) {
+    const wiersze = [["Nakłady", (z.naklady || []).join(" / ") + " egz."], ["Oferty przyjmuję do", fmtData(z.koniec)]];
+    if (z.terminPlikow) wiersze.push(["Przekazanie plików do drukarni", dzien(z.terminPlikow)]);
+    if (z.terminDostawy) wiersze.push(["Doręczenie do klienta", dzien(z.terminDostawy)]);
+    if (z.plikiLink) wiersze.push(["Pliki / makieta", z.plikiLink]);
+    const m = await mailNatychmiast({ do: em, temat: `Nowe zapytanie ofertowe: ${z.tytul} (do ${fmtData(z.koniec)})`,
+      wstep: `${nazwy[em] ? nazwy[em] + " — z" : "Z"}apraszam do złożenia oferty na: ${z.tytul}.`, wiersze, pre: z.specyfikacja || "",
+      przycisk: { tekst: "Złóż ofertę w panelu", url: PANEL_URL + "#/z/" + zid },
+      stopka: `Ofertę można zmieniać do końca licytacji i dołączyć do niej plik (PDF). Na ${KONFIG.godzinyKomunikatu} h przed końcem drukarnie, które złożyły ofertę, otrzymają informację o aktualnie najniższej cenie (bez nazw drukarń).` });
+    (m.ok ? wyslane : bledy).push(m.ok ? em : `${em}: ${m.blad || "błąd"}`);
+  }
+  if (wyslane.length) await updateDoc(doc(db, "zapytania", zid), { powiadomieni: arrayUnion(...wyslane) });
+  return { wyslane, bledy };
+}
 function zdarzeniaHtml(lista) {
   return lista.slice().reverse().map((z) => `<div class="zd"><b>${IKONY[z.typ] || "🔔"} ${esc(z.tytul)}</b>${z.tekst ? `<span style="white-space:pre-wrap">${esc(z.tekst)}</span><br>` : ""}<span class="kiedy">${fmtData(z.kiedy)}</span></div>`).join("");
 }
@@ -346,6 +364,8 @@ async function widokNowe(id = null) {
         const zm = opisZmian(z, dane);
         if (zm.length && z.status === "otwarte") { dane.zmianyDoWyslania = zm; dane.zmianaData = serverTimestamp(); }
         await updateDoc(doc(db, "zapytania", id), dane);
+        const noweZapr = dane.status === "otwarte" ? zaproszeni.filter((em) => !(z.powiadomieni || []).includes(em)) : [];
+        if (noweZapr.length) await wyslijZaproszenia(id, dane, noweZapr, Object.fromEntries(drukarnie.map((d) => [d.id, d.nazwa])));
         if (zlecone && (zm.length || prosbaKalk)) {
           // zlecenie u drukarni: komunikat w jej panelu + mail od razu
           const tekst = (zm.length ? "Zmiany: " + zm.join("; ") + "." : "") + (prosbaKalk ? "\nProsimy o nową kalkulację — formularz oferty jest ponownie otwarty." : "");
@@ -361,9 +381,12 @@ async function widokNowe(id = null) {
       } else {
         const r = await addDoc(collection(db, "zapytania"), { ...dane, utworzono: serverTimestamp(), powiadomieni: [], komunikatWyslany: false, liczbaOfert: 0 });
         zid = r.id;
+        info("Wysyłam zaproszenia…", 20000);
+        const w = await wyslijZaproszenia(zid, dane, zaproszeni, Object.fromEntries(drukarnie.map((d) => [d.id, d.nazwa])));
+        info(w.bledy.length ? `Zapisano. Zaproszenia wysłane: ${w.wyslane.length}. Nie wyszły: ${w.bledy.join("; ")} — wyśle je bot (do 30 min).` : `Zapisano i wysłano zaproszenia (${w.wyslane.length}).`, 8000);
       }
       await setDoc(doc(db, "prywatne", zid), prywatne, { merge: true });
-      if (!id) info("Zapisano."); location.hash = "#/z/" + zid;
+      location.hash = "#/z/" + zid;
     } catch (err) { info("Błąd zapisu: " + err.code); }
   };
 }
@@ -487,6 +510,7 @@ function widokZapytanieAdmin(id) {
             : '<span class="warn">Drukarnia nie podała jeszcze numeru listu przewozowego.</span>'}</p>
         </div>`; })()}
       <h2>Zaproszone drukarnie</h2>
+      ${z.status === "otwarte" && (z.zaproszeni || []).some((e) => !(z.powiadomieni || []).includes(e)) ? `<p><button id="zaprTeraz" class="primary">Wyślij zaległe zaproszenia teraz</button></p>` : ""}
       <table><tr><th>Drukarnia</th><th>E-mail z zaproszeniem</th><th>Oferta</th></tr>
       ${(z.zaproszeni || []).map((e) => `<tr><td>${esc(drukarnie[e]?.nazwa || e)}<br><span class="small muted">${esc(e)}</span></td>
         <td>${(z.powiadomieni || []).includes(e) ? '<span class="ok">wysłany</span>' : '<span class="muted">czeka na bota</span>'}</td>
@@ -595,6 +619,12 @@ function widokZapytanieAdmin(id) {
         await dodajZdarzenie(id, z.wykonawca, { typ: "kalkulacja_przyjeta", tytul: "Nowa kalkulacja przyjęta", tekst: poz ? `Nakład ${poz.naklad} egz.: ${zl(razem(poz))} netto z transportem.` : "" });
         info("Kalkulacja przyjęta" + (pryw.zlecenieTabela && poz ? " — cena w tabeli zleceń zaktualizowana." : "."), 6000);
       } catch (e) { info("Błąd: " + (e.code || e.message)); }
+    });
+    document.getElementById("zaprTeraz")?.addEventListener("click", async (ev) => {
+      ev.target.disabled = true; info("Wysyłam zaproszenia…", 20000);
+      const czeka = (z.zaproszeni || []).filter((e) => !(z.powiadomieni || []).includes(e));
+      const w = await wyslijZaproszenia(id, z, czeka, Object.fromEntries(Object.entries(drukarnie).map(([k, v]) => [k, v.nazwa])));
+      info(w.bledy.length ? `Wysłano: ${w.wyslane.length}. Nie wyszły: ${w.bledy.join("; ")}` : `Wysłano zaproszenia (${w.wyslane.length}).`, 8000);
     });
     document.getElementById("usunZap")?.addEventListener("click", async () => {
       if (!confirm(`Usunąć zapytanie „${z.tytul}” razem z ofertami drukarń, numerem listu i powiadomieniami?\n\nTego nie da się cofnąć. Zlecenie w tabeli zleceń (jeśli jest) zostanie.`)) return;
