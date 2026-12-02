@@ -404,7 +404,7 @@ function widokZapytanieAdmin(id) {
           <form id="fReal" class="grid">
             <label>Drukarnia, która realizuje zlecenie<select name="wykonawca"><option value="">— jeszcze nie przekazano —</option>${opcjeDr}</select></label>
             <label>Nakład<select name="naklad">${(z.naklady || []).map((n) => `<option value="${n}" ${+pryw.nakladZlecony === +n ? "selected" : ""}>${n} egz.</option>`).join("")}</select></label>
-            <label>Zlecenie w tabeli zleceń<select name="zlecenie">${pryw.zlecenieTabela ? "" : '<option value="__nowe">➕ utwórz nowe zlecenie w tabeli</option>'}<option value="">— nie łącz z tabelą —</option>${opcjeZl}</select>
+            <label>Zlecenie w tabeli zleceń<select name="zlecenie">${pryw.zlecenieTabela && wTabeli ? "" : '<option value="__nowe">➕ utwórz nowe zlecenie w tabeli</option>'}<option value="">— nie łącz z tabelą —</option>${opcjeZl}</select>
               <span class="small muted">Nowe zlecenie dostanie dane klienta, specyfikację, drukarnię i jej cenę z oferty.</span></label>
             <div style="align-self:end"><button class="primary" type="submit">Zapisz przekazanie</button></div>
           </form>
