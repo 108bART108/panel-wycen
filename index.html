@@ -72,7 +72,8 @@ const KONFIG = {
     messagingSenderId: "547895456416",
     appId: "1:547895456416:web:b05f10b323ebd3f53e0fc5"
   },
-  admini: ["bz@ibprojekt.eu", "bartosz.zaj@gmail.com"],   // te same adresy wpisz w firestore.rules (gmail — na czas testów)
+  admini: ["bz@ibprojekt.eu", "bartosz.zaj@gmail.com"],
+  plikiApi: "https://ibprojekt-pliki.bartosz-zaj.workers.dev",   // serwer plików do druku (Cloudflare)   // te same adresy wpisz w firestore.rules (gmail — na czas testów)
   firma: {
     nazwa: "IB Projekt Printing",
     wlasciciel: "IB Projekt Izabela Nowak",
@@ -771,7 +772,16 @@ function widokListaDrukarnia() {
 
 function widokZapytanieDrukarnia(id) {
   $app.innerHTML = `<p class="muted">Ładowanie…</p>`;
-  let z = null, moja = null, edytuje = false, wysylka = null;
+  let z = null, moja = null, edytuje = false, wysylka = null, plikiDruk = null;
+  async function pobierzPlikiDruku() {
+    plikiDruk = { laduje: true };
+    try {
+      const t = await auth.currentUser.getIdToken();
+      const r = await fetch(`${KONFIG.plikiApi}/drukarnia/pliki?zapytanie=${encodeURIComponent(id)}`, { headers: { Authorization: "Bearer " + t } });
+      plikiDruk = r.ok ? await r.json() : { blad: true };
+    } catch (e) { plikiDruk = { blad: true }; }
+    if (!edytuje) rysuj();
+  }
   const MAKS_PLIK = 700 * 1024;
   odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id, "wysylka", ja.email), (s) => { wysylka = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => {}));
   odsubskrybuj.push(onSnapshot(doc(db, "zapytania", id), (s) => { z = s.exists() ? s.data() : null; if (!edytuje) rysuj(); }, () => { $app.innerHTML = `<p class="err">Brak dostępu do tego zapytania.</p>`; }));
@@ -795,7 +805,13 @@ function widokZapytanieDrukarnia(id) {
         if (reszta.length) h += `<p class="warn" style="margin-bottom:0"><strong>Najniższa cena do pobicia</strong> (netto z transportem): ${reszta.map(([n, v]) => `${esc(n)} egz. — <strong>${zl(v)}</strong>${mojaC(n) != null ? ` <span class="small">(Twoja: ${zl(mojaC(n))})</span>` : ""}`).join(" · ")}</p>`;
         return h; })() : ""}
       </div>
-      ${z.wykonawca === ja.email ? `<h2>Wysyłka do klienta</h2>
+      ${z.wykonawca === ja.email ? `<h2>Pliki do druku</h2>
+        <div class="box">${!plikiDruk || plikiDruk.laduje ? '<span class="muted">Ładowanie…</span>'
+          : plikiDruk.blad ? '<span class="warn">Nie udało się pobrać listy plików — odśwież stronę za chwilę.</span>'
+          : plikiDruk.pliki && plikiDruk.pliki.length ? `<table>${plikiDruk.pliki.map((f) => `<tr><td>${esc(f.nazwa)}</td><td class="num">${(f.rozmiar / 1048576).toFixed(1).replace(".", ",")} MB</td><td><a href="${esc(f.url)}">Pobierz</a></td></tr>`).join("")}</table>
+              <p class="small muted" style="margin-bottom:0">Pliki zaakceptowane przez IB Projekt Printing ${fmtData(plikiDruk.zatwierdzono)}. Link do pobrania jest ważny dobę — po tym czasie odśwież stronę.</p>`
+          : '<span class="muted">Pliki pojawią się tutaj, gdy klient je dostarczy, a IB Projekt Printing je sprawdzi i zaakceptuje.</span>'}</div>
+        <h2>Wysyłka do klienta</h2>
         <div class="box dbl"><p style="margin-top:0"><strong>Zlecenie zostało przekazane Państwu do realizacji.</strong> Po nadaniu przesyłki prosimy podać firmę kurierską i numer listu przewozowego — dalej śledzimy ją sami.</p>
         <form id="fWys" class="grid">
           <label>Firma kurierska<select name="kurier"><option value="">— wybierz —</option>${KURIERZY.map((k) => `<option ${wysylka?.kurier === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
@@ -826,6 +842,7 @@ function widokZapytanieDrukarnia(id) {
         ${otwarte ? `<div class="row" style="margin-top:12px"><button class="primary" type="submit">${moja ? "Zapisz zmiany" : "Złóż ofertę"}</button>
           <span class="small muted">Nakład, którego nie wyceniasz, zostaw pusty. Ceny innych drukarń nie są widoczne.</span></div>` : `<p class="muted">Licytacja zakończona — dziękujemy. Wynik przekażemy mailowo.</p>`}
       </form>`;
+    if (z.wykonawca === ja.email && plikiDruk === null) pobierzPlikiDruku();
     const fWys = document.getElementById("fWys");
     if (fWys) {
       fWys.addEventListener("focusin", () => edytuje = true);
