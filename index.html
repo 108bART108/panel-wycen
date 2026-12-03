@@ -48,6 +48,19 @@ tr.best td{background:#f1f6f1}
 .alarm.ok{border-color:var(--ok);background:#f1f7f0}.alarm.ok h3{color:var(--ok)}
 .tag.nowe{background:#a3201a;color:#fff;border-color:#a3201a}
 .duzy{font-size:19px;padding:12px 22px}
+.teraz{border:4px solid var(--ink);background:#fff;padding:18px 22px;margin:14px 0 8px}
+.teraz .co{font:600 13px 'Cormorant SC',Georgia,serif;letter-spacing:.14em;color:var(--muted)}
+.teraz h3{margin:4px 0 6px;font:600 26px 'Cormorant SC',Georgia,serif;letter-spacing:.03em}
+.teraz p{margin:0 0 12px;font-size:18px}.teraz.gotowe{border-color:var(--ok)}.teraz.gotowe h3{color:var(--ok)}
+.teraz.pilne{border-color:#a3201a}.teraz.pilne h3{color:#a3201a}
+.etapy{display:flex;flex-wrap:wrap;gap:0;margin:10px 0 18px;padding:0;list-style:none;counter-reset:e}
+.etapy li{flex:1 1 130px;padding:8px 10px 8px 0;font-size:15px;line-height:1.3;border-top:4px solid #ddd;margin-right:6px}
+.etapy li b{display:block;font-size:16px}.etapy li span{color:var(--muted);font-size:13px}
+.etapy li.ok{border-color:var(--ok)}.etapy li.ok b::before{content:"✓ ";color:var(--ok)}
+.etapy li.teraz-e{border-color:#a3201a}.etapy li.teraz-e b{color:#a3201a}.etapy li.teraz-e b::before{content:"● "}
+.etapy li.potem b{color:#999}.etapy li.potem b::before{content:"○ "}
+.etapy li.opcja{border-top-style:dashed}
+details.zwin>summary{cursor:pointer;font:600 18px 'Cormorant SC',Georgia,serif;letter-spacing:.06em;padding:8px 0;border-bottom:1px solid var(--line)}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
 .pre{white-space:pre-wrap}
 .msg{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;z-index:9;max-width:90vw}
@@ -145,6 +158,14 @@ async function mailNatychmiast(dane) {
     const d = await r.json().catch(() => ({}));
     return r.ok ? d : { ok: false, blad: d.blad || "błąd " + r.status };
   } catch (e) { return { ok: false, blad: e.message }; }
+}
+// dowolne wywołanie API administratora na serwerze plików
+async function serwerPlikow(sciezka, dane) {
+  const t = await auth.currentUser.getIdToken();
+  const r = await fetch(KONFIG.plikiApi + sciezka, { method: "POST", headers: { Authorization: "Bearer " + t, "Content-Type": "text/plain" }, body: JSON.stringify(dane) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.blad || "błąd " + r.status);
+  return d;
 }
 // drukarnia → powiadomienie dla Ciebie (potwierdzenie przyjęcia, nowa kalkulacja)
 async function powiadomAdmina(zid, typ, inne = {}) {
@@ -538,6 +559,10 @@ function widokZapytanieAdmin(id) {
             <label>Zlecenie w tabeli zleceń<select name="zlecenie">${pryw.zlecenieTabela && wTabeli ? "" : '<option value="__nowe">➕ utwórz nowe zlecenie w tabeli</option>'}<option value="">— nie łącz z tabelą —</option>${opcjeZl}</select>
               <span class="small muted">Nowe zlecenie dostanie dane klienta, specyfikację, drukarnię i jej cenę z oferty.</span></label>
             <div style="align-self:end"><button class="primary" type="submit">Zapisz przekazanie</button></div>
+            <label class="check" style="grid-column:1/-1">
+              <input type="checkbox" name="wyslijLink" ${pryw.email && !pryw.linkKlientaWyslany ? "checked" : ""} ${pryw.email ? "" : "disabled"}>
+              <span>Wyślij klientowi link do wgrania plików (ważny 90 dni)${pryw.email ? ` na <strong>${esc(pryw.email)}</strong>` : ' — <span class="warn">uzupełnij e-mail klienta (Edytuj)</span>'}
+                ${pryw.linkKlientaWyslany ? `<span class="small ok"> · już wysłany ${fmtData(pryw.linkKlientaWyslany)}</span>` : ""}</span></label>
           </form>
           ${z.wykonawca ? (() => {
             const ow = oferty.find((o) => o.id === z.wykonawca);
@@ -613,10 +638,20 @@ function widokZapytanieAdmin(id) {
         await setDoc(doc(db, "prywatne", id), { zlecenieTabela: zid, nakladZlecony: naklad }, { merge: true });
         pryw.zlecenieTabela = zid; pryw.nakladZlecony = naklad;
         if (poprzedni && poprzedni !== wyk) await dodajZdarzenie(id, poprzedni, { typ: "wycofane", tytul: "Zlecenie zostało przekazane innej drukarni", tekst: "Dziękujemy — to zlecenie nie będzie realizowane przez Państwa." }).catch(() => {});
-        let m = null;
+        let m = null, ml = null;
         if (wyk && wyk !== poprzedni) m = await przekazDrukarni(wyk, naklad);
+        if (fReal.wyslijLink?.checked && zid && pryw.email) {
+          const zl0 = tabela.find((t) => t.id === zid);
+          try {
+            const d = await serwerPlikow("/admin/link", { zid, tytul: zl0?.tytul || pryw.dotyczy || z.tytul || "", klient: pryw.klient || "", zapytanieId: id,
+              wyslijDo: pryw.email, przyjete: true, osoba: pryw.osoba || "", terminPlikow: z.terminPlikow || "" });
+            ml = d.mailLink || { ok: false };
+            if (ml.ok) { await setDoc(doc(db, "prywatne", id), { linkKlientaWyslany: Date.now() }, { merge: true }); pryw.linkKlientaWyslany = Date.now(); }
+          } catch (e) { ml = { ok: false, blad: e.message }; }
+        } else if (fReal.wyslijLink?.checked && !zid) ml = { ok: false, blad: "wybierz lub utwórz zlecenie w tabeli — link jest przypisany do zlecenia" };
         info((fReal.zlecenie.value === "__nowe" ? "Zlecenie utworzone w tabeli zleceń. " : "Zapisano. ")
-          + (m ? "Drukarnia dostała komunikat w panelu" + (m.ok ? " i maila ze zleceniem do potwierdzenia." : " — mail NIE wyszedł: " + (m.blad || "")) : ""), 7000);
+          + (m ? "Drukarnia dostała komunikat w panelu" + (m.ok ? " i maila ze zleceniem do potwierdzenia." : " — mail NIE wyszedł: " + (m.blad || "")) : "")
+          + (ml ? (ml.ok ? " Klient dostał link do wgrania plików (90 dni)." : " Link dla klienta NIE wyszedł: " + (ml.blad || "")) : ""), 9000);
       } catch (err) { info("Błąd: " + (err.code || err.message)); }
     };
     // nowe zlecenie dla drukarni: komunikat w jej panelu + mail ze wszystkimi parametrami do potwierdzenia
@@ -1123,58 +1158,81 @@ function widokZapytanieDrukarnia(id) {
     const otwarte = licytacja || kalk;      // formularz oferty aktywny
     const poz = (n) => (moja?.pozycje || []).find((p) => +p.naklad === +n) || {};
     const doPotw = mojeZlecenie && pow?.zlecenie && !pow?.potwierdzono;
-    const nowe = nieprzeczytane(pow).filter((n) => !(doPotw && n.typ === "nowe_zlecenie"));
+    const nowe = nieprzeczytane(pow).filter((n) => !(doPotw && n.typ === "nowe_zlecenie") && !(kalk && n.typ === "kalkulacja"));
     const zl1 = pow?.zlecenie;
-    const alarm = (doPotw || kalk || nowe.length) ? `<div class="alarm" id="alarm">
-        ${doPotw ? `<h3>📦 Nowe zlecenie do realizacji</h3>
-          <p style="margin:0 0 6px">Przekazujemy Państwu to zlecenie zgodnie z Państwa ofertą. Prosimy o sprawdzenie parametrów i potwierdzenie przyjęcia.</p>
-          <table style="margin:6px 0 10px;font-size:17px">${zl1.naklad ? `<tr><td class="muted">Nakład</td><td><strong>${esc(zl1.naklad)} egz.</strong></td></tr>` : ""}
-            ${zl1.razem != null ? `<tr><td class="muted">Cena netto</td><td><strong>${zl(zl1.cena)}</strong> + transport ${zl1.transport ? zl(zl1.transport) : "w cenie"} = <strong>${zl(zl1.razem)}</strong></td></tr>` : ""}
-            ${zl1.terminDni ? `<tr><td class="muted">Termin realizacji</td><td><strong>${esc(zl1.terminDni)} dni roboczych</strong></td></tr>` : ""}
-            ${z.terminDostawy ? `<tr><td class="muted">Doręczenie do klienta</td><td><strong>${new Date(z.terminDostawy + "T00:00").toLocaleDateString("pl-PL")}</strong></td></tr>` : ""}</table>
-          <button class="primary duzy" id="potwierdz">✓ Potwierdzam przyjęcie zlecenia</button>
-          <span class="small muted" style="margin-left:10px">Pełna specyfikacja jest niżej. Jeśli coś się nie zgadza — prosimy o kontakt przed potwierdzeniem: 792 331 442.</span>` : ""}
-        ${kalk ? `<h3 ${doPotw ? 'style="margin-top:16px"' : ""}>🧮 Zlecenie zmienione — prosimy o nową kalkulację</h3>
-          <p style="margin:0">${kalkWyslana ? `<span class="ok"><strong>Dziękujemy — nowa kalkulacja wysłana ${fmtData(moja.zmieniono)}.</strong> Czeka na przyjęcie przez IB Projekt Printing; do tego czasu można ją jeszcze poprawić.</span>`
-            : 'Sprawdź zmiany (poniżej i w specyfikacji) i wpisz nowe ceny i termin w formularzu <a href="javascript:void(0)" onclick="document.getElementById(\'f\').scrollIntoView({behavior:\'smooth\'})">„Nowa kalkulacja”</a> na dole strony.'}</p>` : ""}
-        ${nowe.length ? `${doPotw || kalk ? '<h3 style="margin-top:16px;font-size:19px">Ostatnie zmiany</h3>' : `<h3>🔔 Nowe (${nowe.length})</h3>`}${zdarzeniaHtml(nowe)}
-          ${doPotw ? "" : '<button class="primary" id="przeczytane" style="margin-top:8px">Rozumiem — oznacz jako przeczytane</button>'}` : ""}
-      </div>` : "";
-    $app.innerHTML = `<h1>${esc(z.tytul)}</h1>${alarm}
-      ${mojeZlecenie && pow?.potwierdzono ? `<p class="ok" style="margin:4px 0 0"><strong>✓ Przyjęcie zlecenia potwierdzone ${fmtData(pow.potwierdzono)}</strong>${zl1?.naklad ? ` · nakład ${esc(zl1.naklad)} egz.` : ""}${zl1?.razem != null ? ` · ${zl(zl1.razem)} netto` : ""}</p>` : ""}
-      <div class="box dbl"><div class="grid">
-        <div><span class="muted small">Koniec licytacji</span><br><strong>${fmtData(z.koniec)}</strong></div>
-        <div><span class="muted small">Pozostało</span><br>${licytacja ? timerHtml(z.koniec) : "zakończona"}</div>
-        <div><span class="muted small">Twoja oferta</span><br>${moja ? `<span class="ok">złożona</span> <span class="small muted">(${fmtData(moja.zmieniono)})</span>` : '<span class="warn">jeszcze nie złożona</span>'}</div>
-      </div>
-      ${z.najnizsze && licytacja ? (() => {
+    const plikiGotowe = !!(plikiDruk && plikiDruk.linkDrukarni);
+    const ps = plikiDruk?.proofStatus;
+    const dzien = (v) => new Date(v + "T00:00").toLocaleDateString("pl-PL");
+
+    // ---------- etapy (proste, zawsze te same) ----------
+    const E = [
+      { t: "Oferta", ok: !!moja, opis: moja ? "złożona" : licytacja ? "do " + fmtData(z.koniec) : "nie złożono" },
+      { t: "Wybór drukarni", ok: mojeZlecenie, opis: mojeZlecenie ? "Wasza oferta wybrana" : z.wykonawca ? "wybrano inną ofertę" : licytacja ? "po końcu licytacji" : "czekamy na klienta" },
+      { t: "Potwierdzenie", ok: mojeZlecenie && !doPotw && !!pow?.potwierdzono, opis: pow?.potwierdzono ? fmtData(pow.potwierdzono) : "potwierdź przyjęcie" },
+      { t: "Pliki do druku", ok: plikiGotowe, opis: plikiGotowe ? "gotowe do pobrania" : "czekamy na klienta" },
+      { t: "Proof", ok: ps === "zaakceptowany", opcja: !ps, opis: ps === "zaakceptowany" ? "zaakceptowany" : ps === "poprawki" ? "są uwagi — popraw" : ps === "czeka" ? "czeka na akceptację" : "opcjonalnie — jeśli robicie" },
+      { t: "Wysyłka", ok: !!wysylka, opis: wysylka ? esc(wysylka.kurier) + " " + esc(wysylka.numer) : "wpisz numer listu" },
+    ];
+    const zakonczonaDlaMnie = !licytacja && !mojeZlecenie;
+    // ---------- „Co teraz?” — jedno działanie ----------
+    let T;
+    if (zakonczonaDlaMnie) T = z.wykonawca
+      ? { kl: "gotowe", tytul: "Dziękujemy za ofertę", opis: "Tym razem klient wybrał inną ofertę. Zapraszamy do kolejnych zapytań." }
+      : { tytul: "Licytacja zakończona", opis: "Czekamy na decyzję klienta — damy znać mailem i tutaj." };
+    else if (licytacja && !moja) T = { kl: "pilne", tytul: "Złóż ofertę", opis: `Wpisz cenę i termin w formularzu poniżej. Oferty przyjmujemy do ${fmtData(z.koniec)}.`, akcja: "oferta", przycisk: "Przejdź do formularza oferty" };
+    else if (licytacja) T = { kl: "gotowe", tytul: "Oferta złożona — dziękujemy", opis: `Możesz ją jeszcze zmienić do ${fmtData(z.koniec)}. Wynik przekażemy mailem.`, akcja: "oferta", przycisk: "Zmień ofertę" };
+    else if (kalk && !kalkWyslana) T = { kl: "pilne", tytul: "Przelicz zlecenie", opis: "Zlecenie zostało zmienione. Wpisz nowe ceny i termin w formularzu poniżej.", akcja: "oferta", przycisk: "Przejdź do formularza" };
+    else if (doPotw) T = { kl: "pilne", tytul: "Potwierdź przyjęcie zlecenia",
+      opis: `${zl1.naklad ? `Nakład <strong>${esc(zl1.naklad)} egz.</strong>` : ""}${zl1.razem != null ? ` · <strong>${zl(zl1.razem)}</strong> netto z transportem` : ""}${zl1.terminDni ? ` · termin <strong>${esc(zl1.terminDni)} dni rob.</strong>` : ""}${z.terminDostawy ? ` · doręczenie do klienta <strong>${dzien(z.terminDostawy)}</strong>` : ""}.<br><span class="small muted">Sprawdź specyfikację niżej. Jeśli coś się nie zgadza — zadzwoń przed potwierdzeniem: 792 331 442.</span>`,
+      akcja: "potwierdz", przycisk: "✓ Potwierdzam przyjęcie zlecenia" };
+    else if (!plikiDruk || plikiDruk.laduje) T = { tytul: "Ładowanie…", opis: "" };
+    else if (!plikiGotowe) T = { tytul: "Czekamy na pliki od klienta", opis: `Nic nie trzeba robić — gdy pliki będą sprawdzone, dostaniecie maila i pojawią się tutaj.${z.terminPlikow ? ` Planowany termin: <strong>${dzien(z.terminPlikow)}</strong>.` : ""}` };
+    else if (wysylka) T = { kl: "gotowe", tytul: "Przesyłka nadana — dziękujemy!", opis: `${esc(wysylka.kurier)} ${esc(wysylka.numer)}. Dalej śledzimy ją sami.`, akcja: "wysylka", przycisk: "Popraw numer listu" };
+    else if (ps === "poprawki") T = { kl: "pilne", tytul: "Popraw proof", opis: "Do proofa są uwagi — przeczytaj je w sekcji „Pliki do druku i proof” i wyślij poprawiony proof.", akcja: "pliki", przycisk: "Zobacz uwagi" };
+    else if (ps === "czeka") T = { tytul: "Proof czeka na akceptację", opis: "Damy znać mailem i tutaj, gdy klient go zaakceptuje. Po wysłaniu paczki wpisz numer listu.", akcja: "wysylka", przycisk: "Wpisz numer listu" };
+    else T = { kl: "pilne", tytul: ps === "zaakceptowany" ? "Proof zaakceptowany — można drukować" : "Pobierz pliki do druku",
+      opis: ps === "zaakceptowany" ? "Po nadaniu paczki wpisz firmę kurierską i numer listu przewozowego." : "Pliki są sprawdzone i gotowe. Jeśli robicie proof — wyślijcie go w tym samym miejscu. Po nadaniu paczki wpisz numer listu.",
+      akcja: ps === "zaakceptowany" ? "wysylka" : "pliki", przycisk: ps === "zaakceptowany" ? "Wpisz numer listu" : "Pobierz pliki" };
+    let biezacy = E.findIndex((e) => !e.ok && !e.opcja);   // proof bez statusu jest opcjonalny — nie blokuje
+    if (plikiGotowe && (ps === "czeka" || ps === "poprawki") && !wysylka) biezacy = 4;
+    if (zakonczonaDlaMnie) biezacy = -1;
+    if (biezacy === 4 && !plikiGotowe) biezacy = 3;
+    const etapyHtml = `<ol class="etapy">${E.map((e, i) => { if (!mojeZlecenie && i > 1) return "";
+      const kl = e.ok ? "ok" : i === biezacy ? "teraz-e" : e.opcja ? "potem opcja" : "potem"; return `<li class="${kl}"><b>${i + 1}. ${e.t}</b><span>${e.opis}</span></li>`; }).join("")}</ol>`;
+    const terazHtml = `<div class="teraz ${T.kl || ""}"><div class="co">Co teraz?</div><h3>${T.tytul}</h3>${T.opis ? `<p>${T.opis}</p>` : ""}
+      ${T.przycisk ? `<button class="primary duzy" id="akcjaTeraz">${T.przycisk}</button>` : ""}</div>`;
+    const noweHtml = nowe.length ? `<div class="alarm" style="font-size:16px"><h3 style="font-size:19px">🔔 Nowe od IB Projekt Printing (${nowe.length})</h3>${zdarzeniaHtml(nowe)}
+      <button class="primary" id="przeczytane" style="margin-top:6px">Rozumiem</button></div>` : "";
+    const najnizszeHtml = z.najnizsze && licytacja ? (() => {
         const wpisy = Object.entries(z.najnizsze), mojaC = (n) => (poz(n).cena ? razem(poz(n)) : null);
         const moje = wpisy.filter(([n, v]) => mojaC(n) != null && mojaC(n) <= v + 0.001);
         const reszta = wpisy.filter(([n, v]) => !moje.some(([m]) => m === n));
         let h = "";
-        if (moje.length) h += `<p class="warn" style="margin-bottom:0"><strong>Czy możliwy jest jakiś rabat?</strong> Jeśli tak — obniż cenę w formularzu poniżej do końca licytacji (${moje.map(([n]) => esc(n) + " egz.").join(", ")}).</p>`;
-        if (reszta.length) h += `<p class="warn" style="margin-bottom:0"><strong>Najniższa cena do pobicia</strong> (netto z transportem): ${reszta.map(([n, v]) => `${esc(n)} egz. — <strong>${zl(v)}</strong>${mojaC(n) != null ? ` <span class="small">(Twoja: ${zl(mojaC(n))})</span>` : ""}`).join(" · ")}</p>`;
-        return h; })() : ""}
-      </div>
-      ${z.wykonawca === ja.email ? `<h2>Pliki do druku, proofy i uwagi</h2>
+        if (moje.length) h += `<p class="warn"><strong>Czy możliwy jest jakiś rabat?</strong> Jeśli tak — obniż cenę w formularzu do końca licytacji (${moje.map(([n]) => esc(n) + " egz.").join(", ")}).</p>`;
+        if (reszta.length) h += `<p class="warn"><strong>Najniższa cena do pobicia</strong> (netto z transportem): ${reszta.map(([n, v]) => `${esc(n)} egz. — <strong>${zl(v)}</strong>${mojaC(n) != null ? ` <span class="small">(Twoja: ${zl(mojaC(n))})</span>` : ""}`).join(" · ")}</p>`;
+        return h; })() : "";
+    const licytacjaBox = licytacja ? `<div class="box dbl"><div class="grid">
+        <div><span class="muted small">Oferty przyjmujemy do</span><br><strong>${fmtData(z.koniec)}</strong></div>
+        <div><span class="muted small">Pozostało</span><br>${timerHtml(z.koniec)}</div>
+        <div><span class="muted small">Twoja oferta</span><br>${moja ? `<span class="ok">złożona</span> <span class="small muted">(${fmtData(moja.zmieniono)})</span>` : '<span class="warn">jeszcze nie złożona</span>'}</div>
+      </div>${najnizszeHtml}</div>` : "";
+    const realizacja = mojeZlecenie && !doPotw;
+    const plikiHtml = realizacja ? `<h2 id="sekcjaPliki">Pliki do druku i proof</h2>
         ${!plikiDruk || plikiDruk.laduje ? '<div class="box"><span class="muted">Ładowanie…</span></div>'
           : plikiDruk.blad ? '<div class="box"><span class="warn">Nie udało się pobrać plików — odśwież stronę za chwilę.</span></div>'
-          : plikiDruk.linkDrukarni ? `<p class="small muted">Tu pobierzesz pliki do druku, wyślesz proof do akceptacji albo uwagi do plików. O każdej odpowiedzi IB Projekt Printing dostaniesz też maila.</p>
+          : plikiGotowe ? `<p class="small muted">1) Pobierz pliki. 2) Jeśli robicie proof — przeciągnij go niżej i kliknij „Wyślij”. Tam też napiszesz uwagi do plików.</p>
               <iframe id="ramkaDruk" src="${esc(plikiDruk.linkDrukarni)}?panel=1" title="Pliki do druku, proofy i uwagi" style="width:100%;height:640px;border:0;display:block"></iframe>`
-          : '<div class="box"><span class="muted">Pliki pojawią się tutaj, gdy klient je dostarczy, a IB Projekt Printing je sprawdzi i zaakceptuje. Wtedy w tym miejscu wyślesz też proof do akceptacji.</span></div>'}
-        <h2>Wysyłka do klienta</h2>
-        <div class="box dbl"><p style="margin-top:0"><strong>Zlecenie zostało przekazane Państwu do realizacji.</strong> Po nadaniu przesyłki prosimy podać firmę kurierską i numer listu przewozowego — dalej śledzimy ją sami.</p>
+          : '<div class="box"><span class="muted">Pliki pojawią się tutaj, gdy klient je dostarczy, a my je sprawdzimy. Dostaniecie wtedy maila.</span></div>'}` : "";
+    const wysylkaHtml = realizacja ? `<h2 id="sekcjaWysylka">Wysyłka do klienta</h2>
+        <div class="box dbl"><p style="margin-top:0">Po nadaniu paczki wybierz firmę kurierską i wpisz numer listu przewozowego. Dalej śledzimy przesyłkę sami.</p>
         <form id="fWys" class="grid">
           <label>Firma kurierska<select name="kurier"><option value="">— wybierz —</option>${KURIERZY.map((k) => `<option ${wysylka?.kurier === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
           <label>Numer listu przewozowego<input name="numer" value="${esc(wysylka?.numer || "")}" placeholder="np. 80885050557" maxlength="300"></label>
           <div style="align-self:end"><button class="primary" type="submit">${wysylka ? "Zapisz zmianę" : "Zapisz numer listu"}</button></div>
         </form>
         ${wysylka ? `<p class="small ok" style="margin-bottom:0">Zapisano: ${esc(wysylka.kurier)} ${esc(wysylka.numer)} (${fmtData(wysylka.zmieniono)}). Dziękujemy!</p>` : `<p class="small muted" style="margin-bottom:0">Jeśli paczek jest kilka, wpisz numer pierwszej (głównej) przesyłki.</p>`}
-        </div>` : ""}
-      <h2>Specyfikacja</h2>${terminyHtml(z)}<div class="box pre">${esc(z.specyfikacja)}</div>
-      ${z.plikiLink ? `<p>Pliki / makieta: <a href="${esc(z.plikiLink)}" target="_blank" rel="noopener">${esc(z.plikiLink)}</a></p>` : ""}
-      <h2>${kalk ? "Nowa kalkulacja" : otwarte ? (moja ? "Zmień ofertę" : "Złóż ofertę") : "Twoja oferta"}</h2>
-      <form id="f"><div class="scroll"><table><tr><th>Nakład</th><th>Cena netto druku (zł)</th><th>Transport netto (zł)</th><th>Termin (dni rob.)</th><th>Grzbiet (mm) <span class="small muted">— opcjonalnie</span></th></tr>
+        </div>` : "";
+    const ofertaForm = `<form id="f"><div class="scroll"><table><tr><th>Nakład</th><th>Cena netto druku (zł)</th><th>Transport netto (zł)</th><th>Termin (dni rob.)</th><th>Grzbiet (mm) <span class="small muted">— opcjonalnie</span></th></tr>
         ${(z.naklady || []).map((n) => `<tr><td><strong>${esc(n)} egz.</strong></td>
           <td><input name="cena_${n}" inputmode="decimal" value="${esc(poz(n).cena ?? "")}" ${otwarte ? "" : "disabled"} placeholder="0,00"></td>
           <td><input name="tr_${n}" inputmode="decimal" value="${esc(poz(n).transport ?? "")}" ${otwarte ? "" : "disabled"} placeholder="0 = w cenie"></td>
@@ -1182,17 +1240,37 @@ function widokZapytanieDrukarnia(id) {
           <td><input name="g_${n}" inputmode="decimal" value="${esc(poz(n).grzbiet ?? "")}" ${otwarte ? "" : "disabled"} placeholder="jeśli znany"></td></tr>`).join("")}</table></div>
         <div class="grid" style="margin-top:10px">
           <label>Link do wykrojnika / układu (opcjonalnie)<input name="wykrojnik" value="${esc(moja?.wykrojnik || "")}" ${otwarte ? "" : "disabled"}></label>
-          <label>Uwagi<input name="uwagi" value="${esc(moja?.uwagi || "")}" ${otwarte ? "" : "disabled"} placeholder="np. papier zamienny, warunki płatności"></label>
+          <label>Uwagi (opcjonalnie)<input name="uwagi" value="${esc(moja?.uwagi || "")}" ${otwarte ? "" : "disabled"} placeholder="np. papier zamienny, warunki płatności"></label>
         </div>
-        <div class="box" style="margin-top:10px">
-          <span class="small muted">Plik z ofertą (opcjonalnie: PDF, JPG, PNG, XLSX, DOCX — do 700 KB). To dodatek — formularz powyżej trzeba wypełnić tak czy inaczej.</span><br>
+        ${otwarte || moja?.plik ? `<div class="box" style="margin-top:10px">
+          <span class="small muted">Plik z ofertą — opcjonalnie (PDF, JPG, PNG, XLSX, DOCX, do 700 KB).</span><br>
           ${moja?.plik ? `<span>Załączony: <strong>${esc(moja.plik.nazwa)}</strong> <span class="small muted">(${Math.round(moja.plik.rozmiar / 1024)} KB)</span></span>
             ${otwarte ? `<label class="check" style="display:inline-flex;margin-left:12px"><input type="checkbox" name="usunPlik"> usuń plik</label>` : ""}<br>` : ""}
           ${otwarte ? `<input type="file" name="plik" accept=".pdf,.jpg,.jpeg,.png,.xlsx,.xls,.docx,.doc" style="margin-top:6px">` : ""}
-        </div>
-        ${otwarte ? `<div class="row" style="margin-top:12px"><button class="primary" type="submit">${moja ? "Zapisz zmiany" : "Złóż ofertę"}</button>
-          <span class="small muted">${kalk ? "Po zapisaniu IB Projekt Printing dostanie powiadomienie o nowej kalkulacji." : "Nakład, którego nie wyceniasz, zostaw pusty. Ceny innych drukarń nie są widoczne."}</span></div>` : (mojeZlecenie ? `<p class="muted">Oferta jest zamknięta — zlecenie realizują Państwo na powyższych warunkach.</p>` : `<p class="muted">Licytacja zakończona — dziękujemy. Wynik przekażemy mailowo.</p>`)}
+        </div>` : ""}
+        ${otwarte ? `<div class="row" style="margin-top:12px"><button class="primary duzy" type="submit">${kalk ? "Wyślij nową kalkulację" : moja ? "Zapisz zmiany w ofercie" : "Złóż ofertę"}</button>
+          <span class="small muted">${kalk ? "Dostaniemy powiadomienie od razu." : "Nakład, którego nie wyceniasz, zostaw pusty. Ceny innych drukarń nie są widoczne."}</span></div>` : ""}
       </form>`;
+    const spec = `${terminyHtml(z)}<div class="box pre">${esc(z.specyfikacja)}</div>${z.plikiLink ? `<p>Pliki / makieta: <a href="${esc(z.plikiLink)}" target="_blank" rel="noopener">${esc(z.plikiLink)}</a></p>` : ""}`;
+    const naglowekOferty = kalk ? "Nowa kalkulacja" : moja ? (otwarte ? "Twoja oferta — możesz ją zmienić" : "Twoja oferta") : "Złóż ofertę";
+    // kolejność: w licytacji — specyfikacja i formularz; w realizacji — pliki, wysyłka, a specyfikacja i oferta zwinięte niżej
+    $app.innerHTML = `<h1>${esc(z.tytul)}</h1>${terazHtml}${etapyHtml}${noweHtml}${licytacjaBox}
+      ${otwarte ? `<h2>Specyfikacja</h2>${spec}<h2 id="sekcjaOferta">${naglowekOferty}</h2>${ofertaForm}`
+        : `${doPotw ? `<h2>Specyfikacja</h2>${spec}` : ""}${plikiHtml}${wysylkaHtml}
+           ${doPotw ? "" : `<details class="zwin"><summary>Specyfikacja</summary>${spec}</details>`}
+           ${moja ? `<details class="zwin" id="sekcjaOferta"><summary>${naglowekOferty}</summary>${ofertaForm}</details>` : ""}`}`;
+    document.getElementById("akcjaTeraz")?.addEventListener("click", async () => {
+      const doSekcji = (sel, fokus) => { const el = document.querySelector(sel); if (!el) return; if (el.tagName === "DETAILS") el.open = true; el.scrollIntoView({ behavior: "smooth", block: "start" }); if (fokus) setTimeout(() => document.querySelector(fokus)?.focus(), 400); };
+      if (T.akcja === "oferta") doSekcji("#sekcjaOferta", "#f input:not([disabled])");
+      else if (T.akcja === "pliki") doSekcji("#sekcjaPliki");
+      else if (T.akcja === "wysylka") doSekcji("#sekcjaWysylka", "#fWys select");
+      else if (T.akcja === "potwierdz") {
+        if (!confirm("Potwierdzają Państwo przyjęcie zlecenia do realizacji na podanych warunkach?")) return;
+        await oznaczPrzeczytane({ potwierdzono: Date.now() });
+        powiadomAdmina(id, "potwierdzenie");
+        info("Dziękujemy — przyjęcie zlecenia potwierdzone.", 5000);
+      }
+    });
     if (z.wykonawca === ja.email && plikiDruk === null) pobierzPlikiDruku();
     document.getElementById("potwierdz")?.addEventListener("click", async () => {
       if (!confirm("Potwierdzają Państwo przyjęcie zlecenia do realizacji na podanych warunkach?")) return;
@@ -1217,6 +1295,7 @@ function widokZapytanieDrukarnia(id) {
       };
     }
     const f = document.getElementById("f");
+    if (!f) return;
     f.addEventListener("focusin", () => edytuje = true);
     f.addEventListener("focusout", () => setTimeout(() => { if (!f.contains(document.activeElement)) edytuje = false; }, 200));
     f.onsubmit = async (e) => {
